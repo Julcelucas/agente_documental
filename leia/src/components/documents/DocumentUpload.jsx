@@ -2,7 +2,15 @@
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useRef, useState } from 'react'
-import { Upload, FileText, X, ShieldCheck } from 'lucide-react'
+import {
+  Upload,
+  FileText,
+  X,
+  ShieldCheck,
+  ScanText,
+  CircleAlert,
+  Clock3,
+} from 'lucide-react'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
 
@@ -61,7 +69,9 @@ export default function DocumentUpload() {
     if (!ficheiro || aExtrair) return
 
     if (!ficheiro.name.toLowerCase().endsWith('.pdf')) {
-      setErro('Nesta etapa, a extração de texto está disponível apenas para PDF.')
+      setErro(
+        'Nesta etapa, a extração de texto está disponível apenas para PDF.',
+      )
       return
     }
 
@@ -74,7 +84,7 @@ export default function DocumentUpload() {
 
       if (!texto) {
         setErro(
-          'Não foi encontrado texto neste PDF. Pode ser um documento digitalizado que necessita de OCR.',
+          'Não foi encontrado texto neste PDF. Pode ser um documento digitalizado.',
         )
         return
       }
@@ -82,7 +92,9 @@ export default function DocumentUpload() {
       setTextoExtraido(texto)
     } catch (error) {
       console.error('Erro ao extrair texto do PDF:', error)
-      setErro('Não foi possível ler este PDF. Verifique se o ficheiro está válido.')
+      setErro(
+        'Não foi possível ler este PDF. Verifique se o ficheiro está válido.',
+      )
     } finally {
       setAExtrair(false)
     }
@@ -124,20 +136,26 @@ export default function DocumentUpload() {
     event.preventDefault()
     dragDepth.current = 0
     setAArrastar(false)
-
     selecionarFicheiro(event.dataTransfer.files?.[0])
   }
 
   const ficheiroPDF = ficheiro?.name.toLowerCase().endsWith('.pdf')
 
+  const campos = [
+    'Nome completo',
+    'Número do documento',
+    'Data de nascimento',
+    'Data de validade',
+  ]
+
   return (
-    <section className="mt-8 w-full max-w-3xl">
-      <div className="mb-4">
+    <section className="mt-8 w-full max-w-4xl space-y-6">
+      <div>
         <h3 className="text-lg font-semibold text-slate-900">
           Carregar documento
         </h3>
         <p className="mt-1 text-sm text-slate-500">
-          Selecione um documento para preparar a análise.
+          Selecione um documento para iniciar o processamento.
         </p>
       </div>
 
@@ -169,7 +187,7 @@ export default function DocumentUpload() {
         }}
         onDragLeave={terminarArrasto}
         onDrop={largarFicheiro}
-        className={`group cursor-pointer rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-all duration-200 ease-in-out ${
+        className={`group cursor-pointer rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-all duration-200 ${
           aArrastar
             ? 'scale-[1.01] border-blue-600 bg-blue-100 shadow-lg shadow-blue-100'
             : 'border-slate-300 bg-white hover:border-blue-400 hover:bg-blue-50/50'
@@ -186,7 +204,7 @@ export default function DocumentUpload() {
         </div>
 
         <p
-          className={`mt-4 font-semibold transition-colors ${
+          className={`mt-4 font-semibold ${
             aArrastar ? 'text-blue-700' : 'text-slate-800'
           }`}
         >
@@ -203,13 +221,16 @@ export default function DocumentUpload() {
       </div>
 
       {erro && (
-        <p role="alert" className="mt-3 text-sm text-red-600">
+        <p
+          role="alert"
+          className="rounded-lg bg-red-50 p-3 text-sm text-red-700"
+        >
           {erro}
         </p>
       )}
 
       {ficheiro && (
-        <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="flex items-center gap-3">
             <FileText className="shrink-0 text-blue-600" size={28} />
 
@@ -239,7 +260,7 @@ export default function DocumentUpload() {
               disabled={aExtrair || !ficheiroPDF}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              <FileText size={18} />
+              <ScanText size={18} />
               {aExtrair
                 ? 'A extrair texto...'
                 : ficheiroPDF
@@ -251,25 +272,99 @@ export default function DocumentUpload() {
       )}
 
       {textoExtraido && (
-        <div className="mt-5 rounded-xl border border-slate-200 bg-white p-5">
-          <div className="mb-3 flex items-center gap-2">
-            <ShieldCheck size={20} className="text-emerald-600" />
-            <h4 className="font-semibold text-slate-900">
-              Texto extraído
-            </h4>
+        <>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+            <div className="flex items-start gap-3">
+              <ShieldCheck
+                size={22}
+                className="mt-0.5 shrink-0 text-emerald-600"
+              />
+              <div>
+                <h4 className="font-semibold text-slate-900">
+                  Extração concluída
+                </h4>
+                <p className="mt-1 text-sm text-slate-600">
+                  O texto foi obtido do PDF. A verificação dos dados ainda
+                  não foi executada.
+                </p>
+              </div>
+            </div>
           </div>
 
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
-            {textoExtraido}
-          </pre>
-        </div>
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center gap-2 border-b border-slate-100 p-4">
+              <FileText size={20} className="text-blue-600" />
+              <h4 className="font-semibold text-slate-900">
+                Texto extraído
+              </h4>
+            </div>
+
+            <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words p-5 text-sm leading-6 text-slate-600">
+              {textoExtraido}
+            </pre>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="flex items-center gap-2">
+              <ScanText size={21} className="text-blue-600" />
+              <h4 className="font-semibold text-slate-900">
+                Campos a identificar
+              </h4>
+            </div>
+
+            <p className="mt-1 text-sm text-slate-500">
+              Estes campos serão preenchidos numa etapa posterior de análise.
+            </p>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {campos.map((campo) => (
+                <div
+                  key={campo}
+                  className="rounded-lg border border-slate-200 bg-slate-50 p-3"
+                >
+                  <p className="text-sm font-medium text-slate-700">
+                    {campo}
+                  </p>
+                  <p className="mt-2 text-sm text-slate-400">
+                    Ainda não identificado
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-5">
+            <div className="flex items-start gap-3">
+              <CircleAlert
+                size={21}
+                className="mt-0.5 shrink-0 text-amber-600"
+              />
+              <div>
+                <h4 className="font-semibold text-slate-900">
+                  Verificação documental
+                </h4>
+                <p className="mt-1 text-sm leading-6 text-slate-600">
+                  A deteção de dados em falta, divergências e possíveis
+                  inconsistências será implementada numa etapa posterior.
+                  A extração de texto, por si só, não confirma a autenticidade
+                  do documento.
+                </p>
+                <div className="mt-3 flex items-center gap-2 text-xs font-medium text-amber-700">
+                  <Clock3 size={15} />
+                  Pendente de implementação
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
-      <div className="mt-4 flex items-start gap-2 text-xs text-slate-500">
+      <div className="flex items-start gap-2 text-xs text-slate-500">
         <ShieldCheck size={16} className="shrink-0 text-emerald-600" />
         <p>
-          O PDF é processado localmente no navegador. A extração de texto
-          não confirma a autenticidade do documento.
+          Nesta etapa, os PDFs com texto selecionável são processados
+          localmente no navegador. Os resultados ainda não são guardados
+          numa base de dados.
         </p>
       </div>
     </section>
