@@ -1,4 +1,3 @@
-
 import {
   LayoutDashboard,
   FileSearch,
@@ -7,6 +6,8 @@ import {
   Settings,
   ShieldCheck,
   ChevronLeft,
+  LogOut,
+  LoaderCircle,
 } from 'lucide-react'
 
 const navigation = [
@@ -27,8 +28,12 @@ const navigation = [
   },
 ]
 
-
-export default function Sidebar({ paginaAtual, setPaginaAtual }) {
+export default function Sidebar({
+  paginaAtual,
+  setPaginaAtual,
+  onLogout,
+  aTerminarSessao,
+}) {
   return (
     <aside className="flex min-h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
       <div className="flex h-20 items-center gap-3 border-b border-slate-100 px-6">
@@ -82,7 +87,7 @@ export default function Sidebar({ paginaAtual, setPaginaAtual }) {
         ))}
       </nav>
 
-      <div className="border-t border-slate-100 p-4">
+      <div className="space-y-3 border-t border-slate-100 p-4">
         <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
             JL
@@ -97,8 +102,26 @@ export default function Sidebar({ paginaAtual, setPaginaAtual }) {
 
           <ChevronLeft size={16} className="rotate-180 text-slate-400" />
         </div>
+
+        <button
+          type="button"
+          onClick={onLogout}
+          disabled={aTerminarSessao}
+          className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {aTerminarSessao ? (
+            <LoaderCircle size={19} className="animate-spin" />
+          ) : (
+            <LogOut size={19} strokeWidth={1.8} />
+          )}
+
+          <span>
+            {aTerminarSessao
+              ? 'A terminar sessão...'
+              : 'Terminar sessão'}
+          </span>
+        </button>
       </div>
     </aside>
   )
 }
-

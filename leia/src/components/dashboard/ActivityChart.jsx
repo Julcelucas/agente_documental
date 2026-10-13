@@ -10,6 +10,8 @@ import {
   Tooltip,
 } from 'recharts'
 
+import { supabase } from '../../lib/supabase'
+
 const API_URL = 'http://localhost:3000'
 
 function obterUltimosSeteDias(documentos) {
@@ -55,18 +57,48 @@ export default function ActivityChart() {
 
     async function carregarAtividade() {
       try {
-        const resposta = await fetch(`${API_URL}/api/documentos`)
+        const {
+          data: { session },
+          error: erroSessao,
+        } = await supabase.auth.getSession()
+
+        if (erroSessao) {
+          throw new Error('Não foi possível verificar a sessão.')
+        }
+
+        if (!session?.access_token) {
+          throw new Error(
+            'Sessão não encontrada. Inicia sessão novamente.',
+          )
+        }
+
+        const resposta = await fetch(`${API_URL}/api/documentos`, {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        })
+
         const resultado = await resposta.json()
 
         if (!resposta.ok || !resultado.sucesso) {
-          throw new Error('Não foi possível carregar a atividade.')
+          throw new Error(
+            resultado.mensagem ||
+              'Não foi possível carregar a atividade.',
+          )
         }
 
         if (ativo) {
-          setActivityData(obterUltimosSeteDias(resultado.documentos))
+          setActivityData(
+            obterUltimosSeteDias(resultado.documentos),
+          )
+          setError(false)
         }
       } catch (err) {
-        console.error('Erro ao carregar atividade documental:', err)
+        console.error(
+          'Erro ao carregar atividade documental:',
+          err.message,
+        )
+
         if (ativo) setError(true)
       } finally {
         if (ativo) setLoading(false)

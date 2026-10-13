@@ -2,6 +2,7 @@
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useRef, useState } from 'react'
+import { supabase } from '../../lib/supabase'
 import {
   Upload,
   FileText,
@@ -79,46 +80,64 @@ export default function DocumentUpload() {
     setFicheiro(file)
   }
 
-  async function enviarDocumento() {
-    if (!ficheiro || aEnviar) return
 
-    setErro('')
-    setResultadoEnvio(null)
-    setAEnviar(true)
+async function enviarDocumento() {
+  if (!ficheiro || aEnviar) return
 
-    try {
-      const dados = new FormData()
-      dados.append('documento', ficheiro)
+  setErro('')
+  setResultadoEnvio(null)
+  setAEnviar(true)
 
-      const resposta = await fetch(
-        `${API_URL}/api/documentos/upload`,
-        {
-          method: 'POST',
-          body: dados,
-        },
+  try {
+    const {
+      data: { session },
+      error: erroSessao,
+    } = await supabase.auth.getSession()
+
+    if (erroSessao || !session?.access_token) {
+      throw new Error(
+        'A sua sessão expirou. Inicie sessão novamente.',
       )
-
-      const resultado = await resposta.json()
-
-      if (!resposta.ok || !resultado.sucesso) {
-        throw new Error(
-          resultado.mensagem || 'Não foi possível enviar o documento.',
-        )
-      }
-
-      setResultadoEnvio(resultado)
-    } catch (error) {
-      console.error('Erro ao enviar documento:', error)
-
-      setErro(
-        error instanceof TypeError
-          ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo em http://localhost:3000.'
-          : error.message || 'Ocorreu um erro ao enviar o documento.',
-      )
-    } finally {
-      setAEnviar(false)
     }
+
+    const dados = new FormData()
+    dados.append('documento', ficheiro)
+
+    const resposta = await fetch(
+      `${API_URL}/api/documentos/upload`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: dados,
+      },
+    )
+
+    const resultado = await resposta.json()
+
+    if (!resposta.ok || !resultado.sucesso) {
+      throw new Error(
+        resultado.mensagem ||
+          'Não foi possível enviar o documento.',
+      )
+    }
+
+    setResultadoEnvio(resultado)
+  } catch (error) {
+    console.error('Erro ao enviar documento:', error)
+
+    setErro(
+      error instanceof TypeError
+        ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo em http://localhost:3000.'
+        : error.message ||
+            'Ocorreu um erro ao enviar o documento.',
+    )
+  } finally {
+    setAEnviar(false)
   }
+}
+
 
   async function analisarDocumento() {
     if (!ficheiro || aExtrair) return

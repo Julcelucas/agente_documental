@@ -8,6 +8,8 @@ import {
   CircleAlert,
 } from 'lucide-react'
 
+import { supabase } from '../../lib/supabase'
+
 const API_URL = 'http://localhost:3000'
 
 const statusStyles = {
@@ -47,17 +49,39 @@ export default function RecentDocuments() {
 
     async function carregarDocumentos() {
       try {
-        const response = await fetch(`${API_URL}/api/documentos`)
+        const {
+          data: { session },
+          error: erroSessao,
+        } = await supabase.auth.getSession()
+
+        if (erroSessao) {
+          throw new Error('Não foi possível verificar a sessão.')
+        }
+
+        if (!session?.access_token) {
+          throw new Error(
+            'Sessão não encontrada. Inicia sessão novamente.',
+          )
+        }
+
+        const response = await fetch(`${API_URL}/api/documentos`, {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        })
+
         const result = await response.json()
 
         if (!response.ok || !result.sucesso) {
           throw new Error(
-            result.mensagem || 'Não foi possível carregar os documentos.',
+            result.mensagem ||
+              'Não foi possível carregar os documentos.',
           )
         }
 
         if (ativo) {
           setDocuments(result.documentos.slice(0, 4))
+          setError('')
         }
       } catch (err) {
         if (ativo) {

@@ -2,88 +2,157 @@
 import { useEffect, useState } from 'react'
 import { CalendarDays } from 'lucide-react'
 
+import { supabase } from '../../lib/supabase'
 import StatCard from './StatCard'
 import ActivityChart from './ActivityChart'
 import RecentDocuments from './RecentDocuments'
-import { stats as initialStats } from '../../data/dashboardData'
 
 const API_URL = 'http://localhost:3000'
 
+const initialStats = [
+  {
+    title: 'Documentos analisados',
+    value: '—',
+    change: 'A carregar',
+    description: 'documentos registados',
+    icon: 'FileText',
+    color: 'blue',
+    trend: 'up',
+  },
+  {
+    title: 'Verificações concluídas',
+    value: '—',
+    change: 'A carregar',
+    description: 'documentos concluídos',
+    icon: 'ShieldCheck',
+    color: 'green',
+    trend: 'up',
+  },
+  {
+    title: 'Em análise',
+    value: '—',
+    change: 'A carregar',
+    description: 'documentos em processamento',
+    icon: 'Clock',
+    color: 'amber',
+    trend: 'up',
+  },
+  {
+    title: 'Divergências detetadas',
+    value: '—',
+    change: 'Não disponível',
+    description: 'verificação ainda não implementada',
+    icon: 'AlertTriangle',
+    color: 'red',
+    trend: 'up',
+  },
+]
+
 export default function Dashboard() {
-  const [stats, setStats] = useState(() =>
-    initialStats.map((stat) => ({ ...stat })),
-  )
+  const [stats, setStats] = useState(initialStats)
+  const [erro, setErro] = useState(false)
+  const [mensagemErro, setMensagemErro] = useState('')
 
   useEffect(() => {
     let ativo = true
 
     async function carregarEstatisticas() {
       try {
-        const resposta = await fetch(`${API_URL}/api/documentos`)
+        const {
+          data: { session },
+          error: erroSessao,
+        } = await supabase.auth.getSession()
+
+        if (erroSessao) {
+          throw new Error('Não foi possível verificar a sessão.')
+        }
+
+        if (!session?.access_token) {
+          throw new Error(
+            'Sessão não encontrada. Inicia sessão novamente.',
+          )
+        }
+
+        const resposta = await fetch(
+          `${API_URL}/api/documentos`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          },
+        )
+
         const resultado = await resposta.json()
 
         if (!resposta.ok || !resultado.sucesso) {
-          throw new Error('Não foi possível carregar as estatísticas.')
+          throw new Error(
+            resultado.mensagem ||
+              'Não foi possível carregar os documentos.',
+          )
         }
 
         const documentos = resultado.documentos
         const total = documentos.length
+
         const concluidos = documentos.filter(
           (doc) => doc.estado === 'concluido',
         ).length
+
         const emAnalise = documentos.filter(
           (doc) => doc.estado === 'em_processamento',
         ).length
 
         if (!ativo) return
 
-        setStats((atuais) =>
-          atuais.map((stat) => {
-            if (stat.title === 'Documentos analisados') {
-              return {
-                ...stat,
-                value: total.toLocaleString('pt-PT'),
-                change: 'Total atual',
-                description: 'documentos registados',
-                trend: 'up',
-              }
-            }
+        setStats([
+          {
+            ...initialStats[0],
+            value: total.toLocaleString('pt-PT'),
+            change: 'Total atual',
+            description: 'documentos registados',
+          },
+          {
+            ...initialStats[1],
+            value: concluidos.toLocaleString('pt-PT'),
+            change: 'Estado atual',
+            description: 'documentos concluídos',
+          },
+          {
+            ...initialStats[2],
+            value: emAnalise.toLocaleString('pt-PT'),
+            change: 'Estado atual',
+            description: 'documentos em processamento',
+          },
+          {
+            ...initialStats[3],
+            value: '—',
+            change: 'Não disponível',
+            description: 'verificação ainda não implementada',
+          },
+        ])
 
-            if (stat.title === 'Verificações concluídas') {
-              return {
-                ...stat,
-                value: concluidos.toLocaleString('pt-PT'),
-                change: 'Estado concluído',
-                description: 'documentos concluídos',
-                trend: 'up',
-              }
-            }
-
-            if (stat.title === 'Em análise') {
-              return {
-                ...stat,
-                value: emAnalise.toLocaleString('pt-PT'),
-                change: 'Estado atual',
-                description: 'documentos em processamento',
-                trend: 'up',
-              }
-            }
-
-            if (stat.title === 'Divergências detetadas') {
-              return {
-                ...stat,
-                value: '—',
-                change: 'Não disponível',
-                description: 'verificação ainda não implementada',
-                trend: 'up',
-              }
-            }
-
-            return stat
-          }),
-        )
+        setErro(false)
+        setMensagemErro('')
       } catch (error) {
-        console.error('Erro ao carregar estatísticas:', error)
+        console.error(
+          'Erro ao carregar estatísticas:',
+          error.message,
+        )
+
+        if (!ativo) return
+
+        setStats(
+          initialStats.map((stat) => ({
+            ...stat,
+            value: '—',
+            change: 'Indisponível',
+            description: 'não foi possível carregar os dados',
+          })),
+        )
+
+        setMensagemErro(error.message)
+        setErro(true)
       }
     }
 
@@ -112,6 +181,15 @@ export default function Dashboard() {
           Todos os documentos
         </div>
       </div>
+
+      {erro && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        >
+          Não foi possível obter os dados reais. {mensagemErro}
+        </div>
+      )}
 
       <section className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
         {stats.map((stat) => (
