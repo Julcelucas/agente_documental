@@ -1,4 +1,5 @@
 
+import { useEffect, useState } from 'react'
 import {
   ResponsiveContainer,
   AreaChart,
@@ -8,10 +9,77 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts'
-import { activityData } from '../../data/dashboardData'
 
+const API_URL = 'http://localhost:3000'
+
+function obterUltimosSeteDias(documentos) {
+  const hoje = new Date()
+  const dias = []
+
+  for (let i = 6; i >= 0; i--) {
+    const data = new Date(hoje)
+    data.setDate(hoje.getDate() - i)
+    data.setHours(0, 0, 0, 0)
+
+    const seguinte = new Date(data)
+    seguinte.setDate(data.getDate() + 1)
+
+    const documentosDoDia = documentos.filter((documento) => {
+      const criadoEm = new Date(documento.criado_em)
+      return criadoEm >= data && criadoEm < seguinte
+    })
+
+    dias.push({
+      day: new Intl.DateTimeFormat('pt-PT', {
+        weekday: 'short',
+      })
+        .format(data)
+        .replace('.', ''),
+      documents: documentosDoDia.length,
+      verified: documentosDoDia.filter(
+        (documento) => documento.estado === 'concluido',
+      ).length,
+    })
+  }
+
+  return dias
+}
 
 export default function ActivityChart() {
+  const [activityData, setActivityData] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+
+  useEffect(() => {
+    let ativo = true
+
+    async function carregarAtividade() {
+      try {
+        const resposta = await fetch(`${API_URL}/api/documentos`)
+        const resultado = await resposta.json()
+
+        if (!resposta.ok || !resultado.sucesso) {
+          throw new Error('Não foi possível carregar a atividade.')
+        }
+
+        if (ativo) {
+          setActivityData(obterUltimosSeteDias(resultado.documentos))
+        }
+      } catch (err) {
+        console.error('Erro ao carregar atividade documental:', err)
+        if (ativo) setError(true)
+      } finally {
+        if (ativo) setLoading(false)
+      }
+    }
+
+    carregarAtividade()
+
+    return () => {
+      ativo = false
+    }
+  }, [])
+
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-6">
       <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
@@ -36,74 +104,105 @@ export default function ActivityChart() {
         </div>
       </div>
 
-      <div className="h-72 w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart
-            data={activityData}
-            margin={{ top: 5, right: 5, left: -20, bottom: 0 }}
-          >
-            <defs>
-              <linearGradient id="documentsFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#2563EB" stopOpacity={0.2} />
-                <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
-              </linearGradient>
+      {loading ? (
+        <div className="flex h-72 items-center justify-center text-sm text-slate-500">
+          A carregar atividade...
+        </div>
+      ) : error ? (
+        <div className="flex h-72 items-center justify-center text-sm text-rose-600">
+          Não foi possível carregar a atividade documental.
+        </div>
+      ) : (
+        <>
+          {activityData.every((dia) => dia.documents === 0) && (
+            <p className="mb-3 text-xs text-slate-400">
+              Sem documentos registados nos últimos sete dias.
+            </p>
+          )}
 
-              <linearGradient id="verifiedFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#10B981" stopOpacity={0.15} />
-                <stop offset="95%" stopColor="#10B981" stopOpacity={0} />
-              </linearGradient>
-            </defs>
+          <div className="h-72 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={activityData}
+                margin={{ top: 5, right: 5, left: -20, bottom: 0 }}
+              >
+                <defs>
+                  <linearGradient
+                    id="documentsFill"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" stopColor="#2563EB" stopOpacity={0.2} />
+                    <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
+                  </linearGradient>
 
-            <CartesianGrid
-              stroke="#E2E8F0"
-              strokeDasharray="4 4"
-              vertical={false}
-            />
+                  <linearGradient
+                    id="verifiedFill"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" stopColor="#10B981" stopOpacity={0.15} />
+                    <stop offset="95%" stopColor="#10B981" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
 
-            <XAxis
-              dataKey="day"
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: '#94A3B8', fontSize: 12 }}
-              dy={10}
-            />
+                <CartesianGrid
+                  stroke="#E2E8F0"
+                  strokeDasharray="4 4"
+                  vertical={false}
+                />
 
-            <YAxis
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: '#94A3B8', fontSize: 12 }}
-            />
+                <XAxis
+                  dataKey="day"
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fill: '#94A3B8', fontSize: 12 }}
+                  dy={10}
+                />
 
-            <Tooltip
-              contentStyle={{
-                borderRadius: 12,
-                border: '1px solid #E2E8F0',
-                boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)',
-              }}
-            />
+                <YAxis
+                  allowDecimals={false}
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fill: '#94A3B8', fontSize: 12 }}
+                />
 
-            <Area
-              type="monotone"
-              dataKey="documents"
-              name="Documentos"
-              stroke="#2563EB"
-              strokeWidth={2.5}
-              fill="url(#documentsFill)"
-              activeDot={{ r: 5 }}
-            />
+                <Tooltip
+                  contentStyle={{
+                    borderRadius: 12,
+                    border: '1px solid #E2E8F0',
+                    boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)',
+                  }}
+                />
 
-            <Area
-              type="monotone"
-              dataKey="verified"
-              name="Verificados"
-              stroke="#10B981"
-              strokeWidth={2.5}
-              fill="url(#verifiedFill)"
-              activeDot={{ r: 5 }}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
+                <Area
+                  type="monotone"
+                  dataKey="documents"
+                  name="Documentos"
+                  stroke="#2563EB"
+                  strokeWidth={2.5}
+                  fill="url(#documentsFill)"
+                  activeDot={{ r: 5 }}
+                />
+
+                <Area
+                  type="monotone"
+                  dataKey="verified"
+                  name="Verificados"
+                  stroke="#10B981"
+                  strokeWidth={2.5}
+                  fill="url(#verifiedFill)"
+                  activeDot={{ r: 5 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </>
+      )}
     </section>
   )
 }

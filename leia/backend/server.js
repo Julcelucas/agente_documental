@@ -60,6 +60,41 @@ app.get('/api/health', (req, res) => {
   })
 })
 
+
+app.get('/api/documentos', async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('documentos')
+      .select(
+        'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em',
+      )
+      .order('criado_em', { ascending: false })
+
+    if (error) {
+      console.error('Erro ao listar documentos:', error.message)
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Não foi possível consultar os documentos.',
+      })
+    }
+
+    return res.json({
+      sucesso: true,
+      total: data.length,
+      documentos: data,
+    })
+  } catch (error) {
+    console.error('Erro inesperado ao listar documentos:', error.message)
+
+    return res.status(500).json({
+      sucesso: false,
+      mensagem: 'Ocorreu um erro ao consultar os documentos.',
+    })
+  }
+})
+
+
 app.post('/api/documentos/upload', (req, res) => {
   upload.single('documento')(req, res, async (erro) => {
     if (erro) {
