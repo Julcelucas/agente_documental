@@ -10,9 +10,12 @@ import {
   ScanText,
   CircleAlert,
   Clock3,
+  CloudUpload,
 } from 'lucide-react'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
+
+const API_URL = 'http://localhost:3000'
 
 async function extrairTextoPDF(file) {
   const buffer = await file.arrayBuffer()
@@ -42,27 +45,79 @@ export default function DocumentUpload() {
   const [erro, setErro] = useState('')
   const [textoExtraido, setTextoExtraido] = useState('')
   const [aExtrair, setAExtrair] = useState(false)
+  const [aEnviar, setAEnviar] = useState(false)
+  const [resultadoEnvio, setResultadoEnvio] = useState(null)
   const [aArrastar, setAArrastar] = useState(false)
 
   function selecionarFicheiro(file) {
     setErro('')
     setTextoExtraido('')
+    setResultadoEnvio(null)
 
     if (!file) return
 
     const extensaoValida = /\.(pdf|jpe?g|png)$/i.test(file.name)
 
     if (!extensaoValida) {
+      setFicheiro(null)
       setErro('Formato não suportado. Selecione um PDF, JPG ou PNG.')
       return
     }
 
+    if (file.size === 0) {
+      setFicheiro(null)
+      setErro('O ficheiro está vazio.')
+      return
+    }
+
     if (file.size > 10 * 1024 * 1024) {
+      setFicheiro(null)
       setErro('O ficheiro não pode ultrapassar 10 MB.')
       return
     }
 
     setFicheiro(file)
+  }
+
+  async function enviarDocumento() {
+    if (!ficheiro || aEnviar) return
+
+    setErro('')
+    setResultadoEnvio(null)
+    setAEnviar(true)
+
+    try {
+      const dados = new FormData()
+      dados.append('documento', ficheiro)
+
+      const resposta = await fetch(
+        `${API_URL}/api/documentos/upload`,
+        {
+          method: 'POST',
+          body: dados,
+        },
+      )
+
+      const resultado = await resposta.json()
+
+      if (!resposta.ok || !resultado.sucesso) {
+        throw new Error(
+          resultado.mensagem || 'Não foi possível enviar o documento.',
+        )
+      }
+
+      setResultadoEnvio(resultado)
+    } catch (error) {
+      console.error('Erro ao enviar documento:', error)
+
+      setErro(
+        error instanceof TypeError
+          ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo em http://localhost:3000.'
+          : error.message || 'Ocorreu um erro ao enviar o documento.',
+      )
+    } finally {
+      setAEnviar(false)
+    }
   }
 
   async function analisarDocumento() {
@@ -109,6 +164,7 @@ export default function DocumentUpload() {
   function removerFicheiro() {
     setFicheiro(null)
     setTextoExtraido('')
+    setResultadoEnvio(null)
     setErro('')
 
     if (inputRef.current) {
@@ -215,7 +271,7 @@ export default function DocumentUpload() {
 
         <p className="mt-2 text-sm text-slate-500">
           {aArrastar
-            ? 'Solte para carregar o documento'
+            ? 'Solte para selecionar o documento'
             : 'Formatos aceites: PDF, JPG e PNG · Máximo 10 MB'}
         </p>
       </div>
@@ -247,29 +303,75 @@ export default function DocumentUpload() {
               type="button"
               aria-label="Remover ficheiro"
               onClick={removerFicheiro}
-              className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              disabled={aEnviar}
+              className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
             >
               <X size={18} />
             </button>
           </div>
 
-          <div className="mt-4 border-t border-slate-100 pt-4">
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={enviarDocumento}
+              disabled={aEnviar}
+              className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              <CloudUpload size={18} />
+              {aEnviar ? 'A enviar...' : 'Enviar para a API'}
+            </button>
+
             <button
               type="button"
               onClick={analisarDocumento}
               disabled={aExtrair || !ficheiroPDF}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-5 py-3 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
             >
               <ScanText size={18} />
               {aExtrair
                 ? 'A extrair texto...'
                 : ficheiroPDF
                   ? 'Extrair texto do PDF'
-                  : 'A extração está disponível apenas para PDF'}
+                  : 'Extração apenas para PDF'}
             </button>
           </div>
         </div>
       )}
+
+      
+{resultadoEnvio && (
+  <div
+    role="status"
+    className="rounded-xl border border-emerald-200 bg-emerald-50 p-4"
+  >
+    <div className="flex items-start gap-3">
+      <ShieldCheck
+        size={22}
+        className="mt-0.5 shrink-0 text-emerald-600"
+      />
+
+      <div className="min-w-0">
+        <h4 className="font-semibold text-slate-900">
+          Documento guardado com sucesso
+        </h4>
+
+        <p className="mt-1 break-words text-sm text-slate-600">
+          {resultadoEnvio.documento.nome_arquivo}
+        </p>
+
+        <p className="mt-1 text-sm text-slate-600">
+          Estado: {resultadoEnvio.documento.estado}
+        </p>
+
+        <p className="mt-1 text-xs text-slate-500">
+          Documento registado na base de dados e enviado para o
+          armazenamento privado da LEIA.
+        </p>
+      </div>
+    </div>
+  </div>
+)}
+
 
       {textoExtraido && (
         <>
@@ -359,14 +461,7 @@ export default function DocumentUpload() {
         </>
       )}
 
-      <div className="flex items-start gap-2 text-xs text-slate-500">
-        <ShieldCheck size={16} className="shrink-0 text-emerald-600" />
-        <p>
-          Nesta etapa, os PDFs com texto selecionável são processados
-          localmente no navegador. Os resultados ainda não são guardados
-          numa base de dados.
-        </p>
-      </div>
+      
     </section>
   )
 }
