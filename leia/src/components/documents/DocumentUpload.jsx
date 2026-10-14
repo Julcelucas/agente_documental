@@ -2,6 +2,7 @@
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { useRef, useState } from 'react'
+import { createWorker } from 'tesseract.js'
 import { supabase } from '../../lib/supabase'
 import {
   Upload,
@@ -17,12 +18,17 @@ import {
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
 
 const API_URL = 'http://localhost:3000'
+const TAMANHO_MAXIMO = 10 * 1024 * 1024
+const ESCALA_PDF = 2.5
+const RESOLUCAO_MAXIMA = 3000
 
+/**
+ * Extrai texto diretamente de PDFs que já possuem texto selecionável.
+ */
 async function extrairTextoPDF(file) {
   const buffer = await file.arrayBuffer()
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
-
-  let textoCompleto = ''
+  const textos = []
 
   for (let numero = 1; numero <= pdf.numPages; numero++) {
     const pagina = await pdf.getPage(numero)
@@ -31,11 +37,158 @@ async function extrairTextoPDF(file) {
     const textoPagina = conteudo.items
       .map((item) => ('str' in item ? item.str : ''))
       .join(' ')
+      .trim()
 
-    textoCompleto += `\n\n--- Página ${numero} ---\n${textoPagina}`
+    if (textoPagina) {
+      textos.push(`--- Página ${numero} ---\n${textoPagina}`)
+    }
   }
 
-  return textoCompleto.trim()
+  return textos.join('\n\n').trim()
+}
+
+/**
+ * Prepara uma imagem para o OCR.
+ * Redimensiona de forma controlada, converte para tons de cinzento
+ * e aplica um reforço moderado do contraste.
+ */
+async function prepararImagemOCR(origem) {
+  let imagem
+
+  if (origem instanceof HTMLCanvasElement) {
+    imagem = origem
+  } else {
+    imagem = await createImageBitmap(origem)
+  }
+
+  const larguraOriginal = imagem.width
+  const alturaOriginal = imagem.height
+  const maiorDimensao = Math.max(larguraOriginal, alturaOriginal)
+
+  // Evita imagens excessivamente grandes e amplia imagens pequenas.
+  const escala = Math.min(
+    2,
+    RESOLUCAO_MAXIMA / maiorDimensao,
+  )
+
+  const largura = Math.max(1, Math.round(larguraOriginal * escala))
+  const altura = Math.max(1, Math.round(alturaOriginal * escala))
+
+  const canvas = document.createElement('canvas')
+  const contexto = canvas.getContext('2d', {
+    willReadFrequently: true,
+  })
+
+  if (!contexto) {
+    if (imagem !== origem) imagem.close()
+    throw new Error('Não foi possível preparar a imagem para OCR.')
+  }
+
+  canvas.width = largura
+  canvas.height = altura
+
+  contexto.drawImage(imagem, 0, 0, largura, altura)
+
+  if (imagem !== origem) {
+    imagem.close()
+  }
+
+  const dados = contexto.getImageData(0, 0, largura, altura)
+  const pixels = dados.data
+
+  // Conversão para tons de cinzento com contraste moderado.
+  const contraste = 1.2
+  const fator = 259 * (contraste * 255 + 255) /
+    (255 * (259 - contraste * 255))
+
+  for (let i = 0; i < pixels.length; i += 4) {
+    const cinzento =
+      0.299 * pixels[i] +
+      0.587 * pixels[i + 1] +
+      0.114 * pixels[i + 2]
+
+    const valor = Math.max(
+      0,
+      Math.min(255, fator * (cinzento - 128) + 128),
+    )
+
+    pixels[i] = valor
+    pixels[i + 1] = valor
+    pixels[i + 2] = valor
+  }
+
+  contexto.putImageData(dados, 0, 0)
+
+  return canvas
+}
+
+/**
+ * Cria um worker reutilizável durante o processamento do documento.
+ */
+async function criarWorkerOCR(aoProgredir) {
+  return createWorker('por+eng', 1, {
+    logger: (info) => {
+      if (info.status === 'recognizing text') {
+        aoProgredir(Math.round(info.progress * 100))
+      }
+    },
+  })
+}
+
+/**
+ * Executa OCR numa imagem utilizando a imagem pré-processada.
+ */
+async function reconhecerImagemOCR(worker, imagem) {
+  const imagemPreparada = await prepararImagemOCR(imagem)
+  const { data } = await worker.recognize(imagemPreparada)
+
+  return data.text.trim()
+}
+
+/**
+ * Converte cada página de um PDF digitalizado em imagem e executa OCR.
+ */
+async function reconhecerPDFOCR(file, worker, aoAtualizarPagina) {
+  const buffer = await file.arrayBuffer()
+  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
+  const textos = []
+
+  for (let numero = 1; numero <= pdf.numPages; numero++) {
+    aoAtualizarPagina(0, numero, pdf.numPages)
+
+    const pagina = await pdf.getPage(numero)
+    const viewport = pagina.getViewport({
+      scale: ESCALA_PDF,
+    })
+
+    const canvas = document.createElement('canvas')
+    const contexto = canvas.getContext('2d')
+
+    if (!contexto) {
+      throw new Error('Não foi possível preparar a página para OCR.')
+    }
+
+    canvas.width = Math.ceil(viewport.width)
+    canvas.height = Math.ceil(viewport.height)
+
+    await pagina.render({
+      canvasContext: contexto,
+      viewport,
+    }).promise
+
+    const texto = await reconhecerImagemOCR(
+      worker,
+      canvas,
+    )
+
+    textos.push(`--- Página ${numero} ---\n${texto}`)
+
+    // Liberta a memória da imagem da página.
+    canvas.width = 0
+    canvas.height = 0
+  }
+
+  return textos.join('\n\n').trim()
 }
 
 export default function DocumentUpload() {
@@ -47,6 +200,8 @@ export default function DocumentUpload() {
   const [textoExtraido, setTextoExtraido] = useState('')
   const [aExtrair, setAExtrair] = useState(false)
   const [aEnviar, setAEnviar] = useState(false)
+  const [progressoOCR, setProgressoOCR] = useState(0)
+  const [paginaOCR, setPaginaOCR] = useState('')
   const [resultadoEnvio, setResultadoEnvio] = useState(null)
   const [aArrastar, setAArrastar] = useState(false)
 
@@ -54,12 +209,19 @@ export default function DocumentUpload() {
     setErro('')
     setTextoExtraido('')
     setResultadoEnvio(null)
+    setProgressoOCR(0)
+    setPaginaOCR('')
 
     if (!file) return
 
     const extensaoValida = /\.(pdf|jpe?g|png)$/i.test(file.name)
+    const tipoValido = [
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+    ].includes(file.type)
 
-    if (!extensaoValida) {
+    if (!extensaoValida || !tipoValido) {
       setFicheiro(null)
       setErro('Formato não suportado. Selecione um PDF, JPG ou PNG.')
       return
@@ -71,7 +233,7 @@ export default function DocumentUpload() {
       return
     }
 
-    if (file.size > 10 * 1024 * 1024) {
+    if (file.size > TAMANHO_MAXIMO) {
       setFicheiro(null)
       setErro('O ficheiro não pode ultrapassar 10 MB.')
       return
@@ -80,97 +242,132 @@ export default function DocumentUpload() {
     setFicheiro(file)
   }
 
+  async function enviarDocumento() {
+    if (!ficheiro || aEnviar || aExtrair) return
 
-async function enviarDocumento() {
-  if (!ficheiro || aEnviar) return
+    setErro('')
+    setResultadoEnvio(null)
+    setAEnviar(true)
 
-  setErro('')
-  setResultadoEnvio(null)
-  setAEnviar(true)
+    try {
+      const {
+        data: { session },
+        error: erroSessao,
+      } = await supabase.auth.getSession()
 
-  try {
-    const {
-      data: { session },
-      error: erroSessao,
-    } = await supabase.auth.getSession()
+      if (erroSessao || !session?.access_token) {
+        throw new Error(
+          'A sua sessão expirou. Inicie sessão novamente.',
+        )
+      }
 
-    if (erroSessao || !session?.access_token) {
-      throw new Error(
-        'A sua sessão expirou. Inicie sessão novamente.',
-      )
-    }
+      const dados = new FormData()
+      dados.append('documento', ficheiro)
 
-    const dados = new FormData()
-    dados.append('documento', ficheiro)
-
-    const resposta = await fetch(
-      `${API_URL}/api/documentos/upload`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
+      const resposta = await fetch(
+        `${API_URL}/api/documentos/upload`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: dados,
         },
-        body: dados,
-      },
-    )
-
-    const resultado = await resposta.json()
-
-    if (!resposta.ok || !resultado.sucesso) {
-      throw new Error(
-        resultado.mensagem ||
-          'Não foi possível enviar o documento.',
       )
-    }
 
-    setResultadoEnvio(resultado)
-  } catch (error) {
-    console.error('Erro ao enviar documento:', error)
+      const resultado = await resposta.json()
 
-    setErro(
-      error instanceof TypeError
-        ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo em http://localhost:3000.'
-        : error.message ||
+      if (!resposta.ok || !resultado.sucesso) {
+        throw new Error(
+          resultado.mensagem ||
+          'Não foi possível enviar o documento.',
+        )
+      }
+
+      setResultadoEnvio(resultado)
+    } catch (error) {
+      console.error('Erro ao enviar documento:', error)
+
+      setErro(
+        error instanceof TypeError
+          ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo em http://localhost:3000.'
+          : error.message ||
             'Ocorreu um erro ao enviar o documento.',
-    )
-  } finally {
-    setAEnviar(false)
+      )
+    } finally {
+      setAEnviar(false)
+    }
   }
-}
-
 
   async function analisarDocumento() {
-    if (!ficheiro || aExtrair) return
-
-    if (!ficheiro.name.toLowerCase().endsWith('.pdf')) {
-      setErro(
-        'Nesta etapa, a extração de texto está disponível apenas para PDF.',
-      )
-      return
-    }
+    if (!ficheiro || aExtrair || aEnviar) return
 
     setErro('')
     setTextoExtraido('')
+    setProgressoOCR(0)
+    setPaginaOCR('')
     setAExtrair(true)
 
-    try {
-      const texto = await extrairTextoPDF(ficheiro)
+    let worker = null
 
+    try {
+      let texto = ''
+
+      // Primeiro tenta extrair o texto original do PDF.
+      if (ficheiro.type === 'application/pdf') {
+        texto = await extrairTextoPDF(ficheiro)
+      }
+
+      // Se o PDF não tiver texto selecionável, ou se for uma imagem,
+      // utiliza o OCR.
       if (!texto) {
+        worker = await criarWorkerOCR(setProgressoOCR)
+
+        if (ficheiro.type === 'application/pdf') {
+          texto = await reconhecerPDFOCR(
+            ficheiro,
+            worker,
+            (progresso, pagina, total) => {
+              setProgressoOCR(progresso)
+
+              if (pagina && total) {
+                setPaginaOCR(`Página ${pagina} de ${total}`)
+              }
+            },
+          )
+        } else {
+          texto = await reconhecerImagemOCR(
+            worker,
+            ficheiro,
+          )
+        }
+      }
+
+      if (!texto.trim()) {
         setErro(
-          'Não foi encontrado texto neste PDF. Pode ser um documento digitalizado.',
+          'Não foi possível reconhecer texto neste documento. Tente utilizar uma imagem mais nítida.',
         )
         return
       }
 
       setTextoExtraido(texto)
     } catch (error) {
-      console.error('Erro ao extrair texto do PDF:', error)
+      console.error('Erro no processamento documental:', error)
+
       setErro(
-        'Não foi possível ler este PDF. Verifique se o ficheiro está válido.',
+        'Não foi possível processar o documento. Verifique o ficheiro e tente novamente.',
       )
     } finally {
+      if (worker) {
+        try {
+          await worker.terminate()
+        } catch (error) {
+          console.error('Erro ao terminar o worker OCR:', error)
+        }
+      }
+
       setAExtrair(false)
+      setPaginaOCR('')
     }
   }
 
@@ -185,6 +382,8 @@ async function enviarDocumento() {
     setTextoExtraido('')
     setResultadoEnvio(null)
     setErro('')
+    setProgressoOCR(0)
+    setPaginaOCR('')
 
     if (inputRef.current) {
       inputRef.current.value = ''
@@ -213,8 +412,6 @@ async function enviarDocumento() {
     setAArrastar(false)
     selecionarFicheiro(event.dataTransfer.files?.[0])
   }
-
-  const ficheiroPDF = ficheiro?.name.toLowerCase().endsWith('.pdf')
 
   const campos = [
     'Nome completo',
@@ -289,9 +486,7 @@ async function enviarDocumento() {
         </p>
 
         <p className="mt-2 text-sm text-slate-500">
-          {aArrastar
-            ? 'Solte para selecionar o documento'
-            : 'Formatos aceites: PDF, JPG e PNG · Máximo 10 MB'}
+          Formatos aceites: PDF, JPG e PNG · Máximo 10 MB
         </p>
       </div>
 
@@ -307,7 +502,10 @@ async function enviarDocumento() {
       {ficheiro && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="flex items-center gap-3">
-            <FileText className="shrink-0 text-blue-600" size={28} />
+            <FileText
+              className="shrink-0 text-blue-600"
+              size={28}
+            />
 
             <div className="min-w-0 flex-1">
               <p className="break-words text-sm font-semibold text-slate-800">
@@ -322,7 +520,7 @@ async function enviarDocumento() {
               type="button"
               aria-label="Remover ficheiro"
               onClick={removerFicheiro}
-              disabled={aEnviar}
+              disabled={aEnviar || aExtrair}
               className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
             >
               <X size={18} />
@@ -333,7 +531,7 @@ async function enviarDocumento() {
             <button
               type="button"
               onClick={enviarDocumento}
-              disabled={aEnviar}
+              disabled={aEnviar || aExtrair}
               className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               <CloudUpload size={18} />
@@ -343,54 +541,62 @@ async function enviarDocumento() {
             <button
               type="button"
               onClick={analisarDocumento}
-              disabled={aExtrair || !ficheiroPDF}
+              disabled={aExtrair || aEnviar}
               className="flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-5 py-3 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
             >
               <ScanText size={18} />
               {aExtrair
-                ? 'A extrair texto...'
-                : ficheiroPDF
-                  ? 'Extrair texto do PDF'
-                  : 'Extração apenas para PDF'}
+                ? 'A processar OCR...'
+                : 'Extrair texto / OCR'}
             </button>
           </div>
+
+          {aExtrair && (
+            <div className="mt-4 space-y-2">
+              <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-blue-600 transition-all"
+                  style={{ width: `${progressoOCR}%` }}
+                />
+              </div>
+
+              <p className="text-sm text-slate-500">
+                {paginaOCR || 'A preparar o reconhecimento de texto...'}
+                {progressoOCR > 0 ? ` (${progressoOCR}%)` : ''}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
-      
-{resultadoEnvio && (
-  <div
-    role="status"
-    className="rounded-xl border border-emerald-200 bg-emerald-50 p-4"
-  >
-    <div className="flex items-start gap-3">
-      <ShieldCheck
-        size={22}
-        className="mt-0.5 shrink-0 text-emerald-600"
-      />
-
-      <div className="min-w-0">
-        <h4 className="font-semibold text-slate-900">
-          Documento guardado com sucesso
-        </h4>
-
-        <p className="mt-1 break-words text-sm text-slate-600">
-          {resultadoEnvio.documento.nome_arquivo}
-        </p>
-
-        <p className="mt-1 text-sm text-slate-600">
-          Estado: {resultadoEnvio.documento.estado}
-        </p>
-
-        <p className="mt-1 text-xs text-slate-500">
-          Documento registado na base de dados e enviado para o
-          armazenamento privado da LEIA.
-        </p>
-      </div>
-    </div>
-  </div>
-)}
-
+      {resultadoEnvio && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 p-4"
+        >
+          <div className="flex items-start gap-3">
+            <ShieldCheck
+              size={22}
+              className="mt-0.5 shrink-0 text-emerald-600"
+            />
+            <div className="min-w-0">
+              <h4 className="font-semibold text-slate-900">
+                Documento guardado com sucesso
+              </h4>
+              <p className="mt-1 break-words text-sm text-slate-600">
+                {resultadoEnvio.documento.nome_arquivo}
+              </p>
+              <p className="mt-1 text-sm text-slate-600">
+                Estado: {resultadoEnvio.documento.estado}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Documento registado na base de dados e enviado
+                para o armazenamento privado da LEIA.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {textoExtraido && (
         <>
@@ -405,8 +611,8 @@ async function enviarDocumento() {
                   Extração concluída
                 </h4>
                 <p className="mt-1 text-sm text-slate-600">
-                  O texto foi obtido do PDF. A verificação dos dados ainda
-                  não foi executada.
+                  Texto extraído do documento. A verificação
+                  dos dados ainda não foi executada.
                 </p>
               </div>
             </div>
@@ -434,7 +640,8 @@ async function enviarDocumento() {
             </div>
 
             <p className="mt-1 text-sm text-slate-500">
-              Estes campos serão preenchidos numa etapa posterior de análise.
+              Estes campos serão preenchidos numa etapa posterior
+              de análise. Ainda não são identificados automaticamente.
             </p>
 
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -465,11 +672,12 @@ async function enviarDocumento() {
                   Verificação documental
                 </h4>
                 <p className="mt-1 text-sm leading-6 text-slate-600">
-                  A deteção de dados em falta, divergências e possíveis
-                  inconsistências será implementada numa etapa posterior.
-                  A extração de texto, por si só, não confirma a autenticidade
-                  do documento.
+                  A deteção de dados em falta, divergências e
+                  possíveis inconsistências será implementada
+                  numa etapa posterior. A extração de texto,
+                  por si só, não confirma a autenticidade do documento.
                 </p>
+
                 <div className="mt-3 flex items-center gap-2 text-xs font-medium text-amber-700">
                   <Clock3 size={15} />
                   Pendente de implementação
@@ -479,8 +687,6 @@ async function enviarDocumento() {
           </div>
         </>
       )}
-
-      
     </section>
   )
 }
