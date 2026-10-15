@@ -10,7 +10,7 @@ import { supabase } from './supabase.js'
 const app = express()
 const PORT = 3000
 const BUCKET = 'documentos-leia'
-const MODELO_GEMINI = 'gemini-2.5-flash'
+const MODELO_GEMINI = 'gemini-3.5-flash-lite'
 
 if (!process.env.GEMINI_API_KEY) {
   throw new Error('A variável GEMINI_API_KEY não está definida no .env.')
@@ -250,11 +250,68 @@ ${texto}`,
         })
       }
 
+      
+      const campos = Array.isArray(analise.campos)
+        ? analise.campos
+        : []
+
+      const camposParaRevisao = []
+
+      for (const campo of campos) {
+        const nome = campo.nome || 'Campo sem nome'
+
+        const valorVazio =
+          campo.valor == null ||
+          String(campo.valor).trim() === ''
+
+        const confianca = String(campo.confianca || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+
+        const motivos = []
+
+        if (valorVazio) {
+          motivos.push('Valor em falta')
+        }
+
+        if (confianca === 'baixa' || confianca === 'low') {
+          motivos.push('Confiança baixa')
+        }
+
+        if (campo.requer_revisao === true) {
+          motivos.push('Marcado pela IA para revisão')
+        }
+
+        if (motivos.length > 0) {
+          campo.requer_revisao = true
+
+          camposParaRevisao.push({
+            nome,
+            motivos,
+          })
+        }
+      }
+
+      analise.verificacao_regras = {
+        estado:
+          camposParaRevisao.length > 0 ||
+          (Array.isArray(analise.alertas) &&
+            analise.alertas.length > 0)
+            ? 'requer_revisao'
+            : 'sem_alertas_automaticos',
+
+        total_campos: campos.length,
+        total_campos_para_revisao: camposParaRevisao.length,
+        campos_para_revisao: camposParaRevisao,
+      }
+
       return res.json({
         sucesso: true,
         modelo: MODELO_GEMINI,
         analise,
       })
+
     } catch (error) {
       console.error('Erro na análise Gemini:', error.message)
 
