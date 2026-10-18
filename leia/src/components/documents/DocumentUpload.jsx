@@ -11,8 +11,6 @@ import {
   ShieldCheck,
   ScanText,
   CircleAlert,
-  Clock3,
-  CloudUpload,
 } from 'lucide-react'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
@@ -22,9 +20,6 @@ const TAMANHO_MAXIMO = 10 * 1024 * 1024
 const ESCALA_PDF = 2.5
 const RESOLUCAO_MAXIMA = 3000
 
-/**
- * Extrai texto diretamente de PDFs que já possuem texto selecionável.
- */
 async function extrairTextoPDF(file) {
   const buffer = await file.arrayBuffer()
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
@@ -47,11 +42,6 @@ async function extrairTextoPDF(file) {
   return textos.join('\n\n').trim()
 }
 
-/**
- * Prepara uma imagem para o OCR.
- * Redimensiona de forma controlada, converte para tons de cinzento
- * e aplica um reforço moderado do contraste.
- */
 async function prepararImagemOCR(origem) {
   let imagem
 
@@ -65,12 +55,7 @@ async function prepararImagemOCR(origem) {
   const alturaOriginal = imagem.height
   const maiorDimensao = Math.max(larguraOriginal, alturaOriginal)
 
-  // Evita imagens excessivamente grandes e amplia imagens pequenas.
-  const escala = Math.min(
-    2,
-    RESOLUCAO_MAXIMA / maiorDimensao,
-  )
-
+  const escala = Math.min(2, RESOLUCAO_MAXIMA / maiorDimensao)
   const largura = Math.max(1, Math.round(larguraOriginal * escala))
   const altura = Math.max(1, Math.round(alturaOriginal * escala))
 
@@ -86,19 +71,15 @@ async function prepararImagemOCR(origem) {
 
   canvas.width = largura
   canvas.height = altura
-
   contexto.drawImage(imagem, 0, 0, largura, altura)
 
-  if (imagem !== origem) {
-    imagem.close()
-  }
+  if (imagem !== origem) imagem.close()
 
   const dados = contexto.getImageData(0, 0, largura, altura)
   const pixels = dados.data
-
-  // Conversão para tons de cinzento com contraste moderado.
   const contraste = 1.2
-  const fator = 259 * (contraste * 255 + 255) /
+  const fator =
+    (259 * (contraste * 255 + 255)) /
     (255 * (259 - contraste * 255))
 
   for (let i = 0; i < pixels.length; i += 4) {
@@ -118,13 +99,9 @@ async function prepararImagemOCR(origem) {
   }
 
   contexto.putImageData(dados, 0, 0)
-
   return canvas
 }
 
-/**
- * Cria um worker reutilizável durante o processamento do documento.
- */
 async function criarWorkerOCR(aoProgredir) {
   return createWorker('por+eng', 1, {
     logger: (info) => {
@@ -135,19 +112,18 @@ async function criarWorkerOCR(aoProgredir) {
   })
 }
 
-/**
- * Executa OCR numa imagem utilizando a imagem pré-processada.
- */
 async function reconhecerImagemOCR(worker, imagem) {
   const imagemPreparada = await prepararImagemOCR(imagem)
-  const { data } = await worker.recognize(imagemPreparada)
 
-  return data.text.trim()
+  try {
+    const { data } = await worker.recognize(imagemPreparada)
+    return data.text.trim()
+  } finally {
+    imagemPreparada.width = 0
+    imagemPreparada.height = 0
+  }
 }
 
-/**
- * Converte cada página de um PDF digitalizado em imagem e executa OCR.
- */
 async function reconhecerPDFOCR(file, worker, aoAtualizarPagina) {
   const buffer = await file.arrayBuffer()
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise
@@ -157,10 +133,7 @@ async function reconhecerPDFOCR(file, worker, aoAtualizarPagina) {
     aoAtualizarPagina(0, numero, pdf.numPages)
 
     const pagina = await pdf.getPage(numero)
-    const viewport = pagina.getViewport({
-      scale: ESCALA_PDF,
-    })
-
+    const viewport = pagina.getViewport({ scale: ESCALA_PDF })
     const canvas = document.createElement('canvas')
     const contexto = canvas.getContext('2d')
 
@@ -176,16 +149,13 @@ async function reconhecerPDFOCR(file, worker, aoAtualizarPagina) {
       viewport,
     }).promise
 
-    const texto = await reconhecerImagemOCR(
-      worker,
-      canvas,
-    )
-
-    textos.push(`--- Página ${numero} ---\n${texto}`)
-
-    // Liberta a memória da imagem da página.
-    canvas.width = 0
-    canvas.height = 0
+    try {
+      const texto = await reconhecerImagemOCR(worker, canvas)
+      textos.push(`--- Página ${numero} ---\n${texto}`)
+    } finally {
+      canvas.width = 0
+      canvas.height = 0
+    }
   }
 
   return textos.join('\n\n').trim()
@@ -199,22 +169,23 @@ export default function DocumentUpload() {
   const [erro, setErro] = useState('')
   const [textoExtraido, setTextoExtraido] = useState('')
   const [aExtrair, setAExtrair] = useState(false)
-  const [aEnviar, setAEnviar] = useState(false)
-  const [resultadoEnvio, setResultadoEnvio] = useState(null)
+  const [aAnalisar, setAAnalisar] = useState(false)
   const [progressoOCR, setProgressoOCR] = useState(0)
   const [paginaOCR, setPaginaOCR] = useState('')
   const [resultadoAnalise, setResultadoAnalise] = useState(null)
-const [aAnalisar, setAAnalisar] = useState(false)
   const [aArrastar, setAArrastar] = useState(false)
 
+  const ocupado = aExtrair || aAnalisar
+  const textoDisponivel = Boolean(textoExtraido.trim())
+
   function selecionarFicheiro(file) {
+    if (ocupado || !file) return
+
     setErro('')
     setTextoExtraido('')
-    setResultadoEnvio(null)
+    setResultadoAnalise(null)
     setProgressoOCR(0)
     setPaginaOCR('')
-
-    if (!file) return
 
     const extensaoValida = /\.(pdf|jpe?g|png)$/i.test(file.name)
     const tipoValido = [
@@ -244,68 +215,14 @@ const [aAnalisar, setAAnalisar] = useState(false)
     setFicheiro(file)
   }
 
-  async function enviarDocumento() {
-    if (!ficheiro || aEnviar || aExtrair) return
-
-    setErro('')
-    setResultadoEnvio(null)
-    setAEnviar(true)
-
-    try {
-      const {
-        data: { session },
-        error: erroSessao,
-      } = await supabase.auth.getSession()
-
-      if (erroSessao || !session?.access_token) {
-        throw new Error(
-          'A sua sessão expirou. Inicie sessão novamente.',
-        )
-      }
-
-      const dados = new FormData()
-      dados.append('documento', ficheiro)
-
-      const resposta = await fetch(
-        `${API_URL}/api/documentos/upload`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: dados,
-        },
-      )
-
-      const resultado = await resposta.json()
-
-      if (!resposta.ok || !resultado.sucesso) {
-        throw new Error(
-          resultado.mensagem ||
-          'Não foi possível enviar o documento.',
-        )
-      }
-
-      setResultadoEnvio(resultado)
-    } catch (error) {
-      console.error('Erro ao enviar documento:', error)
-
-      setErro(
-        error instanceof TypeError
-          ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo em http://localhost:3000.'
-          : error.message ||
-            'Ocorreu um erro ao enviar o documento.',
-      )
-    } finally {
-      setAEnviar(false)
-    }
-  }
-
   async function analisarDocumento() {
-    if (!ficheiro || aExtrair || aEnviar) return
+    if (!ficheiro || ocupado || textoDisponivel) {
+      return
+    }
 
     setErro('')
     setTextoExtraido('')
+    setResultadoAnalise(null)
     setProgressoOCR(0)
     setPaginaOCR('')
     setAExtrair(true)
@@ -315,14 +232,11 @@ const [aAnalisar, setAAnalisar] = useState(false)
     try {
       let texto = ''
 
-      // Primeiro tenta extrair o texto original do PDF.
       if (ficheiro.type === 'application/pdf') {
         texto = await extrairTextoPDF(ficheiro)
       }
 
-      // Se o PDF não tiver texto selecionável, ou se for uma imagem,
-      // utiliza o OCR.
-      if (!texto) {
+      if (!texto.trim()) {
         worker = await criarWorkerOCR(setProgressoOCR)
 
         if (ficheiro.type === 'application/pdf') {
@@ -338,10 +252,7 @@ const [aAnalisar, setAAnalisar] = useState(false)
             },
           )
         } else {
-          texto = await reconhecerImagemOCR(
-            worker,
-            ficheiro,
-          )
+          texto = await reconhecerImagemOCR(worker, ficheiro)
         }
       }
 
@@ -357,7 +268,8 @@ const [aAnalisar, setAAnalisar] = useState(false)
       console.error('Erro no processamento documental:', error)
 
       setErro(
-        'Não foi possível processar o documento. Verifique o ficheiro e tente novamente.',
+        error.message ||
+          'Não foi possível processar o documento. Verifique o ficheiro e tente novamente.',
       )
     } finally {
       if (worker) {
@@ -373,12 +285,12 @@ const [aAnalisar, setAAnalisar] = useState(false)
     }
   }
 
-  
   async function analisarTextoComGemini() {
-    if (!textoExtraido || aAnalisar || aExtrair || aEnviar) return
+    if (!ficheiro || !textoDisponivel || ocupado || resultadoAnalise) {
+      return
+    }
 
     setErro('')
-    setResultadoAnalise(null)
     setAAnalisar(true)
 
     try {
@@ -393,18 +305,19 @@ const [aAnalisar, setAAnalisar] = useState(false)
         )
       }
 
+      const dados = new FormData()
+      dados.append('documento', ficheiro)
+      dados.append('texto', textoExtraido)
+      dados.append('nomeArquivo', ficheiro.name)
+
       const resposta = await fetch(
         `${API_URL}/api/documentos/analisar-texto`,
         {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
             Authorization: `Bearer ${session.access_token}`,
           },
-          body: JSON.stringify({
-            texto: textoExtraido,
-            nomeArquivo: ficheiro?.name || 'Documento',
-          }),
+          body: dados,
         },
       )
 
@@ -412,12 +325,16 @@ const [aAnalisar, setAAnalisar] = useState(false)
 
       if (!resposta.ok || !resultado.sucesso) {
         throw new Error(
-          resultado.mensagem ||
-            'Não foi possível analisar o documento.',
+          resultado.mensagem || 'Não foi possível analisar o documento.',
         )
       }
 
-      console.log('Verificação de regras:', resultado.analise.verificacao_regras)
+      if (!resultado.analise) {
+        throw new Error(
+          'A análise terminou sem devolver os resultados esperados.',
+        )
+      }
+
       setResultadoAnalise(resultado.analise)
     } catch (error) {
       console.error('Erro na análise documental:', error)
@@ -425,14 +342,12 @@ const [aAnalisar, setAAnalisar] = useState(false)
       setErro(
         error instanceof TypeError
           ? 'Não foi possível contactar o backend. Confirme se o servidor está ativo.'
-          : error.message ||
-              'Ocorreu um erro durante a análise documental.',
+          : error.message || 'Ocorreu um erro durante a análise documental.',
       )
     } finally {
       setAAnalisar(false)
     }
   }
-
 
   function formatarTamanho(bytes) {
     return bytes < 1024 * 1024
@@ -441,9 +356,11 @@ const [aAnalisar, setAAnalisar] = useState(false)
   }
 
   function removerFicheiro() {
+    if (ocupado) return
+
     setFicheiro(null)
     setTextoExtraido('')
-    setResultadoEnvio(null)
+    setResultadoAnalise(null)
     setErro('')
     setProgressoOCR(0)
     setPaginaOCR('')
@@ -455,6 +372,8 @@ const [aAnalisar, setAAnalisar] = useState(false)
 
   function iniciarArrasto(event) {
     event.preventDefault()
+    if (ocupado) return
+
     dragDepth.current += 1
     setAArrastar(true)
   }
@@ -473,15 +392,11 @@ const [aAnalisar, setAAnalisar] = useState(false)
     event.preventDefault()
     dragDepth.current = 0
     setAArrastar(false)
-    selecionarFicheiro(event.dataTransfer.files?.[0])
-  }
 
-  const campos = [
-    'Nome completo',
-    'Número do documento',
-    'Data de nascimento',
-    'Data de validade',
-  ]
+    if (!ocupado) {
+      selecionarFicheiro(event.dataTransfer.files?.[0])
+    }
+  }
 
   return (
     <section className="mt-8 w-full max-w-4xl space-y-6">
@@ -490,7 +405,7 @@ const [aAnalisar, setAAnalisar] = useState(false)
           Carregar documento
         </h3>
         <p className="mt-1 text-sm text-slate-500">
-          Selecione um documento para iniciar o processamento.
+          Siga as duas etapas para processar o documento com a LEIA.
         </p>
       </div>
 
@@ -499,6 +414,7 @@ const [aAnalisar, setAAnalisar] = useState(false)
         type="file"
         accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
         className="hidden"
+        disabled={ocupado}
         onChange={(event) => {
           selecionarFicheiro(event.target.files?.[0])
           event.target.value = ''
@@ -507,10 +423,16 @@ const [aAnalisar, setAAnalisar] = useState(false)
 
       <div
         role="button"
-        tabIndex={0}
-        onClick={() => inputRef.current?.click()}
+        tabIndex={ocupado ? -1 : 0}
+        aria-disabled={ocupado}
+        onClick={() => {
+          if (!ocupado) inputRef.current?.click()
+        }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
+          if (
+            !ocupado &&
+            (event.key === 'Enter' || event.key === ' ')
+          ) {
             event.preventDefault()
             inputRef.current?.click()
           }
@@ -518,34 +440,28 @@ const [aAnalisar, setAAnalisar] = useState(false)
         onDragEnter={iniciarArrasto}
         onDragOver={(event) => {
           event.preventDefault()
-          event.dataTransfer.dropEffect = 'copy'
+          event.dataTransfer.dropEffect = ocupado ? 'none' : 'copy'
         }}
         onDragLeave={terminarArrasto}
         onDrop={largarFicheiro}
-        className={`group cursor-pointer rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-all duration-200 ${
-          aArrastar
-            ? 'scale-[1.01] border-blue-600 bg-blue-100 shadow-lg shadow-blue-100'
-            : 'border-slate-300 bg-white hover:border-blue-400 hover:bg-blue-50/50'
+        className={`group rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-all duration-200 ${
+          ocupado
+            ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-60'
+            : aArrastar
+              ? 'scale-[1.01] cursor-pointer border-blue-600 bg-blue-100'
+              : 'cursor-pointer border-slate-300 bg-white hover:border-blue-400 hover:bg-blue-50/50'
         }`}
       >
-        <div
-          className={`mx-auto flex h-14 w-14 items-center justify-center rounded-2xl transition-all duration-200 ${
-            aArrastar
-              ? 'scale-110 bg-blue-600 text-white'
-              : 'bg-blue-50 text-blue-600 group-hover:bg-blue-100'
-          }`}
-        >
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
           <Upload size={28} />
         </div>
 
-        <p
-          className={`mt-4 font-semibold ${
-            aArrastar ? 'text-blue-700' : 'text-slate-800'
-          }`}
-        >
-          {aArrastar
-            ? 'Solte o documento aqui!'
-            : 'Clique para selecionar ou arraste o ficheiro'}
+        <p className="mt-4 font-semibold text-slate-800">
+          {ocupado
+            ? 'A processar o documento...'
+            : aArrastar
+              ? 'Solte o documento aqui!'
+              : 'Clique para selecionar ou arraste o ficheiro'}
         </p>
 
         <p className="mt-2 text-sm text-slate-500">
@@ -565,10 +481,7 @@ const [aAnalisar, setAAnalisar] = useState(false)
       {ficheiro && (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="flex items-center gap-3">
-            <FileText
-              className="shrink-0 text-blue-600"
-              size={28}
-            />
+            <FileText className="shrink-0 text-blue-600" size={28} />
 
             <div className="min-w-0 flex-1">
               <p className="break-words text-sm font-semibold text-slate-800">
@@ -583,44 +496,47 @@ const [aAnalisar, setAAnalisar] = useState(false)
               type="button"
               aria-label="Remover ficheiro"
               onClick={removerFicheiro}
-              disabled={aEnviar || aExtrair}
-              className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+              disabled={ocupado}
+              className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <X size={18} />
             </button>
           </div>
 
-<div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-  <button
-    type="button"
-    onClick={enviarDocumento}
-    disabled={aEnviar || aExtrair || aAnalisar}
-    className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-  >
-    <CloudUpload size={18} />
-    {aEnviar ? 'A enviar...' : 'Enviar para a API'}
-  </button>
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={analisarDocumento}
+              disabled={!ficheiro || ocupado || textoDisponivel}
+              className="flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-3 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+            >
+              <ScanText size={18} />
+              {aExtrair
+                ? 'A extrair texto...'
+                : textoDisponivel
+                  ? 'Texto extraído'
+                  : '1. Extrair texto / OCR'}
+            </button>
 
-  <button
-    type="button"
-    onClick={analisarDocumento}
-    disabled={aExtrair || aEnviar || aAnalisar}
-    className="flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-3 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
-  >
-    <ScanText size={18} />
-    {aExtrair ? 'A processar OCR...' : 'Extrair texto / OCR'}
-  </button>
-
-  <button
-    type="button"
-    onClick={analisarTextoComGemini}
-    disabled={!textoExtraido || aAnalisar || aExtrair || aEnviar}
-    className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-  >
-    <ScanText size={18} />
-    {aAnalisar ? 'A analisar com IA...' : 'Analisar com IA'}
-  </button>
-</div>
+            <button
+              type="button"
+              onClick={analisarTextoComGemini}
+              disabled={
+                !ficheiro ||
+                !textoDisponivel ||
+                ocupado ||
+                Boolean(resultadoAnalise)
+              }
+              className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              <ScanText size={18} />
+              {aAnalisar
+                ? 'A analisar com IA...'
+                : resultadoAnalise
+                  ? 'Análise concluída'
+                  : '2. Analisar com IA'}
+            </button>
+          </div>
 
           {aExtrair && (
             <div className="mt-4 space-y-2">
@@ -632,296 +548,387 @@ const [aAnalisar, setAAnalisar] = useState(false)
               </div>
 
               <p className="text-sm text-slate-500">
-                {paginaOCR || 'A preparar o reconhecimento de texto...'}
+                {paginaOCR || 'A preparar a extração de texto...'}
                 {progressoOCR > 0 ? ` (${progressoOCR}%)` : ''}
               </p>
             </div>
           )}
+
+          {aAnalisar && (
+            <p className="mt-3 text-sm text-indigo-700">
+              A LEIA está a analisar o conteúdo. O documento só será guardado
+              após a análise terminar com sucesso.
+            </p>
+          )}
         </div>
       )}
 
-      {resultadoEnvio && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-200 bg-emerald-50 p-4"
-        >
-          <div className="flex items-start gap-3">
-            <ShieldCheck
-              size={22}
-              className="mt-0.5 shrink-0 text-emerald-600"
-            />
-            <div className="min-w-0">
-              <h4 className="font-semibold text-slate-900">
-                Documento guardado com sucesso
-              </h4>
-              <p className="mt-1 break-words text-sm text-slate-600">
-                {resultadoEnvio.documento.nome_arquivo}
-              </p>
-              <p className="mt-1 text-sm text-slate-600">
-                Estado: {resultadoEnvio.documento.estado}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Documento registado na base de dados e enviado
-                para o armazenamento privado da LEIA.
-              </p>
+      {textoDisponivel && (
+        <>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+            <div className="flex items-center gap-3">
+              <ShieldCheck size={22} className="text-emerald-600" />
+              <div>
+                <h4 className="font-semibold text-emerald-900">
+                  Extração concluída
+                </h4>
+                <p className="mt-1 text-sm text-emerald-700">
+                  O texto está pronto para análise inteligente.
+                </p>
+              </div>
             </div>
           </div>
-        </div>
-      )}
 
-{textoExtraido && (
-  <>
-    {/* Estado da extração */}
-    <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-      <div className="flex items-center gap-3">
-        <ShieldCheck size={22} className="text-emerald-600" />
-        <div>
-          <h4 className="font-semibold text-emerald-900">
-            Extração concluída
-          </h4>
-          <p className="mt-1 text-sm text-emerald-700">
-            O texto do documento foi extraído e está pronto para análise.
-          </p>
-        </div>
-      </div>
-    </div>
-
-    {/* Resultado da análise com IA */}
-    {resultadoAnalise && (
-      <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-5">
-        <div className="flex items-center gap-2">
-          <ScanText size={21} className="text-indigo-600" />
-          <h4 className="font-semibold text-slate-900">
-            Análise inteligente concluída
-          </h4>
-        </div>
-
-        <p className="mt-4 text-sm text-slate-500">
-          Tipo de documento
-        </p>
-        <p className="mt-1 font-medium text-slate-800">
-          {resultadoAnalise.tipo_documento || 'Não identificado'}
-        </p>
-
-        <p className="mt-4 text-sm text-slate-500">
-          Resumo
-        </p>
-        <p className="mt-1 text-sm leading-6 text-slate-700">
-          {resultadoAnalise.resumo || 'Sem resumo disponível.'}
-        </p>
-
-        {Array.isArray(resultadoAnalise.alertas) &&
-          resultadoAnalise.alertas.length > 0 && (
-            <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4">
+          {resultadoAnalise && (
+            <div className="space-y-5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-5">
               <div className="flex items-center gap-2">
-                <CircleAlert size={18} className="text-amber-600" />
-                <h5 className="font-medium text-amber-800">
-                  Alertas para revisão
-                </h5>
+                <ScanText size={21} className="text-indigo-600" />
+                <h4 className="font-semibold text-slate-900">
+                  Análise inteligente concluída
+                </h4>
               </div>
 
-              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900">
-                {resultadoAnalise.alertas.map((alerta, indice) => (
-                  <li key={indice}>{alerta}</li>
-                ))}
-              </ul>
+              <div>
+                <p className="text-sm text-slate-500">Tipo de documento</p>
+                <p className="mt-1 font-medium text-slate-800">
+                  {resultadoAnalise.tipo_documento || 'Não identificado'}
+                </p>
+              </div>
+
+              <div>
+                <p className="text-sm text-slate-500">Resumo</p>
+                <p className="mt-1 text-sm leading-6 text-slate-700">
+                  {resultadoAnalise.resumo || 'Sem resumo disponível.'}
+                </p>
+              </div>
+
+              {resultadoAnalise.verificacao_autenticidade && (
+                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                  <h5 className="font-medium text-slate-800">
+                    Verificação de autenticidade
+                  </h5>
+                  <p className="mt-2 text-sm text-slate-700">
+                    Estado:{' '}
+                    {resultadoAnalise.verificacao_autenticidade.estado ||
+                      'Não verificado'}
+                  </p>
+                  <p className="mt-1 text-sm leading-6 text-slate-600">
+                    {resultadoAnalise.verificacao_autenticidade.motivo ||
+                      'Não foi fornecido um motivo.'}
+                  </p>
+                  <p className="mt-3 text-xs text-slate-500">
+                    Esta análise não confirma, por si só, a autenticidade
+                    do documento.
+                  </p>
+                </div>
+              )}
+
+              {Array.isArray(resultadoAnalise.alertas) &&
+                resultadoAnalise.alertas.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+                    <div className="flex items-center gap-2">
+                      <CircleAlert size={18} className="text-amber-600" />
+                      <h5 className="font-medium text-amber-800">
+                        Alertas para revisão
+                      </h5>
+                    </div>
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900">
+                      {resultadoAnalise.alertas.map((alerta, index) => (
+                        <li key={index}>{alerta}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
             </div>
           )}
 
-        {resultadoAnalise.verificacao_autenticidade && (
-          <div className="mt-4 rounded-lg border border-slate-200 bg-white p-4">
-            <h5 className="font-medium text-slate-800">
-              Verificação de autenticidade
-            </h5>
-
-            <p className="mt-2 text-sm text-slate-700">
-              Estado:{' '}
-              {resultadoAnalise.verificacao_autenticidade.estado ||
-                'Não verificado'}
-            </p>
-
-            <p className="mt-1 text-sm leading-6 text-slate-600">
-              {resultadoAnalise.verificacao_autenticidade.motivo ||
-                'Não foi fornecido um motivo.'}
-            </p>
-
-            <p className="mt-3 text-xs text-slate-500">
-              Esta análise não confirma, por si só, a autenticidade do documento.
-              Os resultados devem ser revistos.
-            </p>
-          </div>
-        )}
-      </div>
-    )}
-    
-    {/* Motor de verificação */}
-    {resultadoAnalise?.verificacao_regras && (
-      <div
-        className={`rounded-xl border p-5 ${
-          resultadoAnalise.verificacao_regras.estado === 'requer_revisao'
-            ? 'border-amber-200 bg-amber-50/50'
-            : 'border-emerald-200 bg-emerald-50/50'
-        }`}
-      >
-        <div className="flex items-center gap-3">
-          {resultadoAnalise.verificacao_regras.estado === 'requer_revisao' ? (
-            <CircleAlert size={22} className="text-amber-600" />
-          ) : (
-            <ShieldCheck size={22} className="text-emerald-600" />
-          )}
-
-          <div>
-            <h4 className="font-semibold text-slate-900">
-              Verificação automática
-            </h4>
-
-            <p
-              className={`mt-1 text-sm font-medium ${
+          {resultadoAnalise?.verificacao_regras && (
+            <div
+              className={`rounded-xl border p-5 ${
                 resultadoAnalise.verificacao_regras.estado === 'requer_revisao'
-                  ? 'text-amber-700'
-                  : 'text-emerald-700'
+                  ? 'border-amber-200 bg-amber-50/50'
+                  : 'border-emerald-200 bg-emerald-50/50'
               }`}
             >
-              {resultadoAnalise.verificacao_regras.estado === 'requer_revisao'
-                ? 'Requer revisão humana'
-                : 'Sem alertas automáticos'}
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="rounded-lg border border-white bg-white p-4">
-            <p className="text-sm text-slate-500">
-              Campos analisados
-            </p>
-            <p className="mt-1 text-2xl font-semibold text-slate-900">
-              {resultadoAnalise.verificacao_regras.total_campos ?? 0}
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-white bg-white p-4">
-            <p className="text-sm text-slate-500">
-              Campos para revisão
-            </p>
-            <p className="mt-1 text-2xl font-semibold text-slate-900">
-              {resultadoAnalise.verificacao_regras.total_campos_para_revisao ?? 0}
-            </p>
-          </div>
-        </div>
-
-        {Array.isArray(resultadoAnalise.verificacao_regras.campos_para_revisao) &&
-          resultadoAnalise.verificacao_regras.campos_para_revisao.length > 0 && (
-            <div className="mt-4 rounded-lg border border-amber-200 bg-white p-4">
-              <h5 className="font-medium text-slate-900">
-                Campos que precisam de atenção
-              </h5>
-
-              <ul className="mt-3 space-y-3">
-                {resultadoAnalise.verificacao_regras.campos_para_revisao.map(
-                  (campo, index) => (
-                    <li key={`${campo.nome}-${index}`}>
-                      <p className="text-sm font-medium text-slate-800">
-                        {campo.nome}
-                      </p>
-
-                      <ul className="mt-1 list-disc pl-5 text-sm text-slate-600">
-                        {campo.motivos.map((motivo, motivoIndex) => (
-                          <li key={motivoIndex}>{motivo}</li>
-                        ))}
-                      </ul>
-                    </li>
-                  ),
+              <div className="flex items-center gap-3">
+                {resultadoAnalise.verificacao_regras.estado ===
+                'requer_revisao' ? (
+                  <CircleAlert size={22} className="text-amber-600" />
+                ) : (
+                  <ShieldCheck size={22} className="text-emerald-600" />
                 )}
-              </ul>
+
+                <div>
+                  <h4 className="font-semibold text-slate-900">
+                    Verificação automática
+                  </h4>
+                  <p className="mt-1 text-sm font-medium">
+                    {resultadoAnalise.verificacao_regras.estado ===
+                    'requer_revisao'
+                      ? 'Requer revisão humana'
+                      : 'Sem alertas automáticos'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-lg bg-white p-4">
+                  <p className="text-sm text-slate-500">Campos analisados</p>
+                  <p className="mt-1 text-2xl font-semibold text-slate-900">
+                    {resultadoAnalise.verificacao_regras.total_campos ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-white p-4">
+                  <p className="text-sm text-slate-500">Campos para revisão</p>
+                  <p className="mt-1 text-2xl font-semibold text-slate-900">
+                    {resultadoAnalise.verificacao_regras.total_campos_para_revisao ??
+                      0}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-white p-4">
+                  <p className="text-sm text-slate-500">Problemas de OCR</p>
+                  <p className="mt-1 text-2xl font-semibold text-slate-900">
+                    {Array.isArray(resultadoAnalise.problemas_ocr)
+                      ? resultadoAnalise.problemas_ocr.length
+                      : 0}
+                  </p>
+                </div>
+              </div>
+
+              {Array.isArray(
+                resultadoAnalise.verificacao_regras.campos_para_revisao,
+              ) &&
+                resultadoAnalise.verificacao_regras.campos_para_revisao.length >
+                  0 && (
+                  <div className="mt-4 rounded-lg border border-amber-200 bg-white p-4">
+                    <h5 className="font-medium text-slate-900">
+                      Campos que precisam de atenção
+                    </h5>
+                    <ul className="mt-3 space-y-3">
+                      {resultadoAnalise.verificacao_regras.campos_para_revisao.map(
+                        (campo, index) => (
+                          <li key={`${campo.nome}-${index}`}>
+                            <p className="text-sm font-medium text-slate-800">
+                              {campo.nome}
+                            </p>
+                            <ul className="mt-1 list-disc pl-5 text-sm text-slate-600">
+                              {(Array.isArray(campo.motivos)
+                                ? campo.motivos
+                                : []
+                              ).map((motivo, motivoIndex) => (
+                                <li key={motivoIndex}>{motivo}</li>
+                              ))}
+                            </ul>
+                          </li>
+                        ),
+                      )}
+                    </ul>
+                  </div>
+                )}
+
+              {Array.isArray(resultadoAnalise.problemas_ocr) &&
+                resultadoAnalise.problemas_ocr.length > 0 && (
+                  <div className="mt-4 rounded-lg border border-orange-200 bg-white p-4">
+                    <h5 className="font-semibold text-slate-900">
+                      Problemas de OCR identificados
+                    </h5>
+
+                    <div className="mt-4 space-y-4">
+                      {resultadoAnalise.problemas_ocr.map(
+                        (problema, index) => (
+                          <div
+                            key={`${problema.termo_observado || 'ocr'}-${index}`}
+                            className="rounded-lg border border-orange-100 bg-orange-50/50 p-4"
+                          >
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div>
+                                <p className="text-xs text-slate-500">
+                                  Termo observado
+                                </p>
+                                <p className="mt-1 break-words text-sm font-semibold text-orange-800">
+                                  {problema.termo_observado ||
+                                    'Não especificado'}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-xs text-slate-500">
+                                  Correção sugerida
+                                </p>
+                                <p className="mt-1 break-words text-sm font-semibold text-emerald-700">
+                                  {problema.correcao_sugerida ||
+                                    'Sem sugestão'}
+                                </p>
+                              </div>
+                            </div>
+
+                            {problema.evidencia && (
+                              <div className="mt-3 rounded-md bg-white p-3">
+                                <p className="text-xs font-semibold text-slate-700">
+                                  Excerto do documento
+                                </p>
+                                <p className="mt-1 break-words text-sm leading-6 text-slate-600">
+                                  {problema.evidencia}
+                                </p>
+                              </div>
+                            )}
+
+                            <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
+                              {problema.pagina_origem != null && (
+                                <span>
+                                  <strong>Página:</strong>{' '}
+                                  {problema.pagina_origem}
+                                </span>
+                              )}
+                              {problema.confianca && (
+                                <span>
+                                  <strong>Confiança:</strong>{' '}
+                                  {problema.confianca}
+                                </span>
+                              )}
+                            </div>
+
+                            {problema.motivo && (
+                              <p className="mt-3 text-sm leading-6 text-slate-600">
+                                <strong>Motivo:</strong> {problema.motivo}
+                              </p>
+                            )}
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  </div>
+                )}
+
+              <p className="mt-4 text-xs leading-5 text-slate-500">
+                A verificação automática identifica possíveis problemas,
+                mas não comprova a autenticidade nem garante que toda a
+                informação esteja correta. As correções sugeridas devem ser
+                validadas por uma pessoa.
+              </p>
             </div>
           )}
 
-        {resultadoAnalise.verificacao_regras.estado === 'requer_revisao' &&
-          (resultadoAnalise.verificacao_regras.total_campos_para_revisao ?? 0) === 0 && (
-            <p className="mt-4 text-sm leading-6 text-amber-800">
-              A revisão foi recomendada por alertas gerais do documento.
-              Nenhum campo individual foi sinalizado pelas regras atuais.
-              Consulte os alertas acima para perceber o motivo.
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center gap-2 border-b border-slate-100 p-4">
+              <FileText size={20} className="text-blue-600" />
+              <h4 className="font-semibold text-slate-900">
+                Texto extraído
+              </h4>
+            </div>
+            <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words p-4 text-sm leading-6 text-slate-600">
+              {textoExtraido}
+            </pre>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <h4 className="font-semibold text-slate-900">
+              Campos identificados
+            </h4>
+            <p className="mt-1 text-sm text-slate-500">
+              Dados extraídos pela LEIA e respetivo estado de verificação.
             </p>
-          )}
 
-        <p className="mt-4 text-xs leading-5 text-slate-500">
-          A verificação aplica regras automáticas aos dados extraídos.
-          Não comprova a autenticidade nem garante que toda a informação
-          esteja correta.
-        </p>
-      </div>
-    )}
+            {resultadoAnalise?.campos?.length > 0 ? (
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {resultadoAnalise.campos.map((campo, index) => {
+                  const estado = campo.estado_verificacao
+                  const motivos = Array.isArray(campo.motivos_revisao)
+                    ? campo.motivos_revisao
+                    : []
 
+                  const requerRevisao =
+                    estado === 'requer_revisao' ||
+                    campo.requer_revisao === true
 
-    {/* Texto extraído */}
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-      <div className="flex items-center gap-2 border-b border-slate-100 p-4">
-        <FileText size={20} className="text-blue-600" />
-        <h4 className="font-semibold text-slate-900">
-          Texto extraído
-        </h4>
-      </div>
+                  const naoVerificavel =
+                    estado === 'nao_foi_possivel_verificar'
 
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words p-4 text-sm leading-6 text-slate-600">
-        {textoExtraido}
-      </pre>
-    </div>
+                  const estadoVisual = naoVerificavel
+                    ? {
+                        texto: 'Não foi possível verificar',
+                        classes: 'bg-slate-100 text-slate-700',
+                      }
+                    : requerRevisao
+                      ? {
+                          texto: 'Requer revisão humana',
+                          classes: 'bg-amber-100 text-amber-800',
+                        }
+                      : estado === 'sem_alertas_detectados'
+                        ? {
+                            texto: 'Sem alertas detectados',
+                            classes: 'bg-emerald-100 text-emerald-800',
+                          }
+                        : {
+                            texto: 'Estado não disponível',
+                            classes: 'bg-slate-100 text-slate-600',
+                          }
 
-    
-{/* Campos do documento */}
-<div className="rounded-xl border border-slate-200 bg-white p-5">
-  <h4 className="font-semibold text-slate-900">
-    Campos identificados
-  </h4>
+                  return (
+                    <div
+                      key={`${campo.nome || 'campo'}-${index}`}
+                      className="rounded-lg border border-slate-200 p-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <p className="text-sm font-medium text-slate-500">
+                          {campo.nome || 'Campo sem nome'}
+                        </p>
+                        <span
+                          className={`rounded-full px-2 py-1 text-xs font-medium ${estadoVisual.classes}`}
+                        >
+                          {estadoVisual.texto}
+                        </span>
+                      </div>
 
-  <p className="mt-1 text-sm text-slate-500">
-    Dados extraídos automaticamente pela LEIA durante a análise do documento.
-  </p>
+                      <p className="mt-3 break-words text-sm font-semibold text-slate-800">
+                        {campo.valor || 'Não identificado'}
+                      </p>
 
-  {resultadoAnalise?.campos?.length > 0 ? (
-    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-      {resultadoAnalise.campos.map((campo, index) => (
-        <div
-          key={`${campo.nome || 'campo'}-${index}`}
-          className="rounded-lg border border-slate-200 p-4"
-        >
-          <p className="text-sm text-slate-500">
-            {campo.nome || 'Campo sem nome'}
-          </p>
+                      {campo.confianca && (
+                        <p className="mt-2 text-xs text-slate-500">
+                          Confiança da extração: {campo.confianca}
+                        </p>
+                      )}
 
-          <p className="mt-2 break-words text-sm font-medium text-slate-800">
-            {campo.valor || 'Não identificado'}
-          </p>
+                      {motivos.length > 0 && (
+                        <div className="mt-3 rounded-md bg-amber-50 p-3">
+                          <p className="text-xs font-semibold text-amber-900">
+                            Motivos para revisão
+                          </p>
+                          <ul className="mt-1 list-disc space-y-1 pl-4">
+                            {motivos.map((motivo, motivoIndex) => (
+                              <li
+                                key={`${motivo}-${motivoIndex}`}
+                                className="text-xs text-amber-800"
+                              >
+                                {motivo}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
 
-          {campo.confianca && (
-            <p className="mt-2 text-xs text-slate-400">
-              Confiança: {campo.confianca}
-            </p>
-          )}
-
-          {campo.requer_revisao && (
-            <p className="mt-2 text-xs font-medium text-amber-600">
-              Requer revisão manual
-            </p>
-          )}
-        </div>
-      ))}
-    </div>
-  ) : (
-    <div className="mt-4 rounded-lg border border-dashed border-slate-300 p-5 text-center">
-      <p className="text-sm text-slate-500">
-        {resultadoAnalise
-          ? 'A IA não identificou campos estruturados neste documento.'
-          : 'Os campos aparecerão aqui após a análise inteligente.'}
-      </p>
-    </div>
-  )}
-</div>
-
-  </>
-)}
-
+                      {!requerRevisao && !naoVerificavel && (
+                        <p className="mt-3 text-xs text-slate-500">
+                          O campo não acionou as regras automáticas de revisão.
+                          Isto não confirma que o valor esteja correto.
+                        </p>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="mt-4 rounded-lg border border-dashed border-slate-300 p-5 text-center">
+                <p className="text-sm text-slate-500">
+                  {resultadoAnalise
+                    ? 'A IA não identificou campos estruturados neste documento.'
+                    : 'Os campos aparecerão aqui após a análise inteligente.'}
+                </p>
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </section>
   )
 }

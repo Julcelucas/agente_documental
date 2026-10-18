@@ -1,6 +1,12 @@
 
 import { useEffect, useState } from 'react'
-import { CalendarDays } from 'lucide-react'
+import {
+  CalendarDays,
+  FileText,
+  ShieldCheck,
+  Clock,
+  AlertTriangle,
+} from 'lucide-react'
 
 import { supabase } from '../../lib/supabase'
 import StatCard from './StatCard'
@@ -15,7 +21,7 @@ const initialStats = [
     value: '—',
     change: 'A carregar',
     description: 'documentos registados',
-    icon: 'FileText',
+    icon: FileText,
     color: 'blue',
     trend: 'up',
   },
@@ -24,7 +30,7 @@ const initialStats = [
     value: '—',
     change: 'A carregar',
     description: 'documentos concluídos',
-    icon: 'ShieldCheck',
+    icon: ShieldCheck,
     color: 'green',
     trend: 'up',
   },
@@ -33,7 +39,7 @@ const initialStats = [
     value: '—',
     change: 'A carregar',
     description: 'documentos em processamento',
-    icon: 'Clock',
+    icon: Clock,
     color: 'amber',
     trend: 'up',
   },
@@ -42,7 +48,7 @@ const initialStats = [
     value: '—',
     change: 'Não disponível',
     description: 'verificação ainda não implementada',
-    icon: 'AlertTriangle',
+    icon: AlertTriangle,
     color: 'red',
     trend: 'up',
   },
@@ -95,13 +101,15 @@ export default function Dashboard() {
         const documentos = resultado.documentos
         const total = documentos.length
 
-        const concluidos = documentos.filter(
-          (doc) => doc.estado === 'concluido',
-        ).length
+       const concluidos = documentos.filter(
+  (doc) => doc.estado === 'analisado',
+).length
 
-        const emAnalise = documentos.filter(
-          (doc) => doc.estado === 'em_processamento',
-        ).length
+const emAnalise = documentos.filter(
+  (doc) =>
+    doc.estado === 'em_processamento' ||
+    doc.estado === 'pendente',
+).length
 
         if (!ativo) return
 

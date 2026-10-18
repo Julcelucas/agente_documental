@@ -12,7 +12,9 @@ import { supabase } from '../../lib/supabase'
 
 const API_URL = 'http://localhost:3000'
 
+
 const statusStyles = {
+  analisado: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
   concluido: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
   pendente: 'bg-amber-50 text-amber-700 ring-amber-600/20',
   em_processamento: 'bg-blue-50 text-blue-700 ring-blue-600/20',
@@ -21,12 +23,14 @@ const statusStyles = {
 }
 
 const statusLabels = {
+  analisado: 'Analisado',
   concluido: 'Concluído',
   pendente: 'Pendente',
   em_processamento: 'Em análise',
   em_revisao: 'Requer revisão',
   erro: 'Erro',
 }
+
 
 function formatarData(data) {
   if (!data) return '—'
