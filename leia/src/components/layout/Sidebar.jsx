@@ -7,7 +7,6 @@ import {
   ChartNoAxesCombined,
   Settings,
   ShieldCheck,
-  ChevronLeft,
   LogOut,
   LoaderCircle,
   UserRound,
@@ -38,9 +37,22 @@ export default function Sidebar({
   setPaginaAtual,
   onLogout,
   aTerminarSessao,
+  user,
+  eGestorLEIA,
 }) {
   const [mostrarConta, setMostrarConta] = useState(false)
   const contaRef = useRef(null)
+
+  const navigationVisivel = [...navigation]
+
+  if (eGestorLEIA) {
+    navigationVisivel.push({
+      title: 'ADMINISTRAÇÃO',
+      items: [
+        { label: 'Administração LEIA', icon: ShieldCheck },
+      ],
+    })
+  }
 
   useEffect(() => {
     function fecharAoClicarFora(event) {
@@ -69,6 +81,20 @@ export default function Sidebar({
     setMostrarConta(false)
   }
 
+  const nomeUtilizador =
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.name ||
+    user?.email?.split('@')[0] ||
+    'Utilizador LEIA'
+
+  const iniciais = nomeUtilizador
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((parte) => parte[0])
+    .join('')
+    .toUpperCase()
+
   return (
     <aside className="flex min-h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
       {/* Identidade da aplicação */}
@@ -89,7 +115,7 @@ export default function Sidebar({
 
       {/* Navegação */}
       <nav className="flex-1 space-y-8 px-4 py-7">
-        {navigation.map((group) => (
+        {navigationVisivel.map((group) => (
           <div key={group.title}>
             <p className="mb-3 px-3 text-[10px] font-bold tracking-[0.16em] text-slate-400">
               {group.title}
@@ -140,15 +166,15 @@ export default function Sidebar({
             }`}
           >
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
-              JL
+              {iniciais || 'U'}
             </div>
 
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-slate-800">
-                Julce Lucas
+                {nomeUtilizador}
               </p>
               <p className="truncate text-xs text-slate-400">
-                Conta da LEIA
+                {eGestorLEIA ? 'Gestor LEIA' : 'Conta da LEIA'}
               </p>
             </div>
 
@@ -166,12 +192,13 @@ export default function Sidebar({
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                   Conta e sessão
                 </p>
-                <p className="mt-1 text-sm font-medium text-slate-800">
-                  Utilizador autenticado
+                <p className="mt-1 break-all text-sm font-medium text-slate-800">
+                  {user?.email || 'Utilizador autenticado'}
                 </p>
                 <p className="mt-1 text-xs leading-5 text-slate-500">
-                  As opções disponíveis dependem das funcionalidades
-                  configuradas na aplicação.
+                  {eGestorLEIA
+                    ? 'Conta com permissões de gestão da LEIA.'
+                    : 'Conta autenticada na LEIA.'}
                 </p>
               </div>
 
@@ -192,6 +219,17 @@ export default function Sidebar({
                 <Settings size={17} className="text-slate-400" />
                 Configurações
               </button>
+
+              {eGestorLEIA && (
+                <button
+                  type="button"
+                  onClick={() => navegarPara('Administração LEIA')}
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-blue-700 hover:bg-blue-50"
+                >
+                  <ShieldCheck size={17} />
+                  Administração LEIA
+                </button>
+              )}
 
               <button
                 type="button"

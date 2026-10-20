@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from 'react'
 import { FileSearch } from 'lucide-react'
 
@@ -11,12 +10,17 @@ import DocumentUpload from './components/documents/DocumentUpload'
 import Processes from './components/processes/Processes'
 import Reports from './components/reports/Reports'
 import Settings from './components/settings/Settings'
+import AdminLEIA from './components/admin/AdminLEIA'
+import PedidoAcesso from './pages/PedidoAcesso'
+import AceitarConvite from './pages/AceitarConvite'
 
 export default function App() {
   const [paginaAtual, setPaginaAtual] = useState('Dashboard')
   const [session, setSession] = useState(null)
   const [aVerificarSessao, setAVerificarSessao] = useState(true)
   const [aTerminarSessao, setATerminarSessao] = useState(false)
+  const [eGestorLEIA, setEGestorLEIA] = useState(false)
+  const [aVerificarPermissao, setAVerificarPermissao] = useState(true)
 
   useEffect(() => {
     let ativo = true
@@ -53,6 +57,54 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    let ativo = true
+
+    async function verificarPermissao() {
+      if (!session?.user?.id || !session?.access_token) {
+        setEGestorLEIA(false)
+        setAVerificarPermissao(false)
+        return
+      }
+
+      setAVerificarPermissao(true)
+
+      try {
+        const resposta = await fetch(
+          'http://localhost:3000/api/gestor/pedidos-acesso',
+          {
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          },
+        )
+
+        if (ativo) {
+          setEGestorLEIA(resposta.ok)
+        }
+      } catch (error) {
+        console.error(
+          'Erro ao verificar permissões de gestor:',
+          error.message,
+        )
+
+        if (ativo) {
+          setEGestorLEIA(false)
+        }
+      } finally {
+        if (ativo) {
+          setAVerificarPermissao(false)
+        }
+      }
+    }
+
+    verificarPermissao()
+
+    return () => {
+      ativo = false
+    }
+  }, [session?.user?.id, session?.access_token])
+
   async function terminarSessao() {
     if (aTerminarSessao) return
 
@@ -74,6 +126,16 @@ export default function App() {
       setATerminarSessao(false)
     }
   }
+
+const caminhoAtual = window.location.pathname
+
+if (caminhoAtual === '/solicitar-acesso') {
+  return <PedidoAcesso />
+}
+
+if (caminhoAtual === '/aceitar-convite') {
+  return <AceitarConvite />
+}
 
   if (aVerificarSessao) {
     return (
@@ -98,6 +160,7 @@ export default function App() {
           paginaAtual={paginaAtual}
           setPaginaAtual={setPaginaAtual}
           user={utilizador}
+          eGestorLEIA={eGestorLEIA}
           onLogout={terminarSessao}
           aTerminarSessao={aTerminarSessao}
         />
@@ -135,6 +198,24 @@ export default function App() {
           {paginaAtual === 'Relatórios' && <Reports />}
 
           {paginaAtual === 'Configurações' && <Settings />}
+
+          {paginaAtual === 'Administração LEIA' &&
+            (aVerificarPermissao ? (
+              <main className="p-8 text-sm text-slate-500">
+                A verificar permissões...
+              </main>
+            ) : eGestorLEIA ? (
+              <AdminLEIA />
+            ) : (
+              <main className="p-8">
+                <h2 className="text-xl font-semibold text-slate-900">
+                  Acesso não autorizado
+                </h2>
+                <p className="mt-2 text-sm text-slate-500">
+                  Não tens permissões para aceder à administração da LEIA.
+                </p>
+              </main>
+            ))}
         </div>
       </div>
     </div>

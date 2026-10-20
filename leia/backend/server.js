@@ -72,6 +72,125 @@ async function exigirAutenticacao(req, res, next) {
   }
 }
 
+// Verifica se o utilizador pertence a uma organização activa.
+async function exigirMembroOrganizacao(req, res, next) {
+  try {
+    const utilizadorId = req.user?.id
+
+    if (!utilizadorId) {
+      return res.status(401).json({
+        sucesso: false,
+        mensagem: 'Autenticação necessária.',
+      })
+    }
+
+    const { data: membro, error: erroMembro } = await supabase
+      .from('membros_organizacao')
+      .select('id, organizacao_id, funcao, estado')
+      .eq('utilizador_id', utilizadorId)
+      .eq('estado', 'ativo')
+      .maybeSingle()
+
+    if (erroMembro) {
+      console.error(
+        'Erro ao verificar adesão à organização:',
+        erroMembro.message,
+      )
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Não foi possível verificar o acesso à organização.',
+      })
+    }
+
+    if (!membro) {
+      return res.status(403).json({
+        sucesso: false,
+        mensagem: 'Não tens uma adesão activa a uma organização.',
+      })
+    }
+
+    const { data: organizacao, error: erroOrganizacao } = await supabase
+      .from('organizacoes')
+      .select('id, estado')
+      .eq('id', membro.organizacao_id)
+      .eq('estado', 'ativa')
+      .maybeSingle()
+
+    if (erroOrganizacao) {
+      console.error(
+        'Erro ao verificar organização:',
+        erroOrganizacao.message,
+      )
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Não foi possível verificar o estado da organização.',
+      })
+    }
+
+    if (!organizacao) {
+      return res.status(403).json({
+        sucesso: false,
+        mensagem: 'A organização não está activa.',
+      })
+    }
+
+    req.membroOrganizacao = membro
+    req.organizacaoId = organizacao.id
+
+    return next()
+  } catch (error) {
+    console.error(
+      'Erro na autorização da organização:',
+      error.message,
+    )
+
+    return res.status(500).json({
+      sucesso: false,
+      mensagem: 'Ocorreu um erro ao verificar as permissões.',
+    })
+  }
+}
+
+ // Verifica se o utilizador tem permissões de gestão na LEIA.
+async function exigirGestorLEIA(req, res, next) {
+  try {
+    const { data, error } = await supabase
+      .from('gestores_leia')
+      .select('id')
+      .eq('utilizador_id', req.user.id)
+      .eq('ativo', true)
+      .maybeSingle()
+
+    if (error) {
+      console.error('Erro ao verificar gestor LEIA:', error.message)
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Não foi possível verificar as permissões.',
+      })
+    }
+
+    if (!data) {
+      return res.status(403).json({
+        sucesso: false,
+        mensagem: 'Não tens permissão para executar esta operação.',
+      })
+    }
+
+    return next()
+  } catch (error) {
+    console.error('Erro ao verificar permissões de gestor:', error.message)
+
+    return res.status(500).json({
+      sucesso: false,
+      mensagem: 'Ocorreu um erro ao verificar as permissões.',
+    })
+  }
+}
+
+
 // Upload em memória. O ficheiro só será guardado no Storage
 // depois de a análise com IA terminar com sucesso.
 const upload = multer({
@@ -125,7 +244,7 @@ app.get('/api/health', (req, res) => {
  * Lista os documentos do utilizador autenticado.
  * Devolve apenas os dados necessários para a tabela e os indicadores.
  */
-app.get('/api/documentos', exigirAutenticacao, async (req, res) => {
+app.get('/api/documentos', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('documentos')
@@ -161,7 +280,7 @@ app.get('/api/documentos', exigirAutenticacao, async (req, res) => {
 
 
 // Consulta um documento específico do utilizador autenticado.
-app.get('/api/documentos/:id', exigirAutenticacao, async (req, res) => {
+app.get('/api/documentos/:id', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
   try {
     const { id } = req.params
 
@@ -211,7 +330,7 @@ app.get('/api/documentos/:id', exigirAutenticacao, async (req, res) => {
 // - nomeArquivo: nome original do ficheiro
 app.post(
   '/api/documentos/analisar-texto',
-  exigirAutenticacao,
+  exigirAutenticacao, exigirMembroOrganizacao,
   (req, res) => {
     upload.single('documento')(req, res, async erroUpload => {
       if (erroUpload) {
@@ -693,6 +812,546 @@ app.use((error, req, res, next) => {
     mensagem: 'Ocorreu um erro interno no servidor.',
   })
 })
+
+
+app.get(
+  '/api/gestor/pedidos-acesso',
+  exigirAutenticacao,
+  exigirGestorLEIA,
+  async (req, res) => {
+    try {
+      const { data, error } = await supabase
+        .from('pedidos_acesso')
+        .select('*')
+        .order('criado_em', { ascending: false })
+
+      if (error) {
+        console.error('Erro ao consultar pedidos de acesso:', error.message)
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível consultar os pedidos de acesso.',
+        })
+      }
+
+      return res.json({
+        sucesso: true,
+        pedidos: data,
+      })
+    } catch (error) {
+      console.error('Erro na rota de pedidos de acesso:', error.message)
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Ocorreu um erro ao consultar os pedidos.',
+      })
+    }
+  }
+)
+
+
+app.post('/api/pedidos-acesso', async (req, res) => {
+  try {
+    const {
+      nome_organizacao,
+      email_contacto,
+      nome_responsavel,
+      setor_atividade,
+    } = req.body
+
+    if (
+      !nome_organizacao?.trim() ||
+      !email_contacto?.trim() ||
+      !nome_responsavel?.trim()
+    ) {
+      return res.status(400).json({
+        sucesso: false,
+        mensagem:
+          'Preenche o nome da organização, o email e o nome do responsável.',
+      })
+    }
+
+    const email = email_contacto.trim().toLowerCase()
+
+    const emailValido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+
+    if (!emailValido) {
+      return res.status(400).json({
+        sucesso: false,
+        mensagem: 'Introduz um endereço de email válido.',
+      })
+    }
+
+    if (
+      nome_organizacao.trim().length > 200 ||
+      nome_responsavel.trim().length > 200 ||
+      email.length > 254 ||
+      (setor_atividade?.length || 0) > 150
+    ) {
+      return res.status(400).json({
+        sucesso: false,
+        mensagem: 'Um ou mais campos excedem o tamanho permitido.',
+      })
+    }
+
+    const { data, error } = await supabase
+      .from('pedidos_acesso')
+      .insert({
+        nome_organizacao: nome_organizacao.trim(),
+        email_contacto: email,
+        nome_responsavel: nome_responsavel.trim(),
+        setor_atividade: setor_atividade?.trim() || null,
+      })
+      .select('id, estado, criado_em')
+      .single()
+
+    if (error) {
+      console.error('Erro ao registar pedido de acesso:', error.message)
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Não foi possível registar o pedido. Tenta novamente.',
+      })
+    }
+
+    return res.status(201).json({
+      sucesso: true,
+      mensagem: 'Pedido de acesso submetido com sucesso.',
+      pedido: data,
+    })
+  } catch (error) {
+    console.error('Erro na rota de pedido de acesso:', error.message)
+
+    return res.status(500).json({
+      sucesso: false,
+      mensagem: 'Ocorreu um erro ao submeter o pedido de acesso.',
+    })
+  }
+})
+
+
+
+app.post(
+  '/api/gestor/pedidos-acesso/:id/decisao',
+  exigirAutenticacao,
+  exigirGestorLEIA,
+  async (req, res) => {
+    let organizacaoCriadaId = null
+    let conviteEnviado = false
+
+    try {
+      const { id } = req.params
+      const { decisao } = req.body
+
+      const uuidValido =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+      if (!uuidValido.test(id)) {
+        return res.status(400).json({
+          sucesso: false,
+          mensagem: 'Identificador do pedido inválido.',
+        })
+      }
+
+      if (!['aprovar', 'recusar'].includes(decisao)) {
+        return res.status(400).json({
+          sucesso: false,
+          mensagem: 'A decisão deve ser aprovar ou recusar.',
+        })
+      }
+
+      const { data: pedido, error: erroPedido } = await supabase
+        .from('pedidos_acesso')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle()
+
+      if (erroPedido) {
+        console.error('Erro ao consultar pedido:', erroPedido.message)
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível consultar o pedido.',
+        })
+      }
+
+      if (!pedido) {
+        return res.status(404).json({
+          sucesso: false,
+          mensagem: 'Pedido de acesso não encontrado.',
+        })
+      }
+
+      if (pedido.estado !== 'pendente') {
+        return res.status(409).json({
+          sucesso: false,
+          mensagem: 'Este pedido já foi objeto de uma decisão.',
+        })
+      }
+
+      // Recusar um pedido não cria organização nem envia convite.
+      if (decisao === 'recusar') {
+        const { data, error } = await supabase
+          .from('pedidos_acesso')
+          .update({
+            estado: 'recusado',
+            atualizado_em: new Date().toISOString(),
+          })
+          .eq('id', id)
+          .eq('estado', 'pendente')
+          .select('id')
+          .maybeSingle()
+
+        if (error) {
+          console.error('Erro ao recusar pedido:', error.message)
+
+          return res.status(500).json({
+            sucesso: false,
+            mensagem: 'Não foi possível recusar o pedido.',
+          })
+        }
+
+        if (!data) {
+          return res.status(409).json({
+            sucesso: false,
+            mensagem: 'O pedido já foi alterado. Atualiza a lista.',
+          })
+        }
+
+        return res.json({
+          sucesso: true,
+          mensagem: 'Pedido recusado com sucesso.',
+        })
+      }
+
+      if (pedido.organizacao_id) {
+        return res.status(409).json({
+          sucesso: false,
+          mensagem: 'Este pedido já está associado a uma organização.',
+        })
+      }
+
+      // 1. Criar a organização como pendente.
+      const { data: organizacao, error: erroOrganizacao } = await supabase
+        .from('organizacoes')
+        .insert({
+          nome: pedido.nome_organizacao,
+          email_contacto: pedido.email_contacto,
+          estado: 'pendente',
+        })
+        .select('id')
+        .single()
+
+      if (erroOrganizacao) {
+        console.error('Erro ao criar organização:', erroOrganizacao.message)
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível criar a organização.',
+        })
+      }
+
+      organizacaoCriadaId = organizacao.id
+
+      // 2. Enviar o convite para o email do responsável.
+      const { data: convite, error: erroConvite } =
+        await supabase.auth.admin.inviteUserByEmail(
+          pedido.email_contacto,
+          {
+            redirectTo: 'http://localhost:5173/aceitar-convite',
+            data: {
+              nome_responsavel: pedido.nome_responsavel,
+              organizacao_id: organizacao.id,
+              pedido_acesso_id: pedido.id,
+            },
+          },
+        )
+
+      if (erroConvite || !convite.user) {
+        console.error(
+          'Erro ao enviar convite:',
+          erroConvite?.message || 'O Supabase não devolveu o utilizador.',
+        )
+
+        const { error: erroLimpeza } = await supabase
+          .from('organizacoes')
+          .delete()
+          .eq('id', organizacao.id)
+          .eq('estado', 'pendente')
+
+        if (erroLimpeza) {
+          console.error(
+            'Erro ao limpar organização pendente:',
+            erroLimpeza.message,
+          )
+        } else {
+          organizacaoCriadaId = null
+        }
+
+        return res.status(erroConvite ? 400 : 500).json({
+          sucesso: false,
+          mensagem: erroConvite
+            ? 'Não foi possível enviar o convite. Confirma o email e verifica se a conta já existe.'
+            : 'Não foi possível concluir o convite.',
+        })
+      }
+
+      conviteEnviado = true
+
+      // 3. Registar o responsável como administrador pendente.
+      const { error: erroMembro } = await supabase
+        .from('membros_organizacao')
+        .insert({
+          organizacao_id: organizacao.id,
+          utilizador_id: convite.user.id,
+          funcao: 'administrador',
+          estado: 'convite_pendente',
+        })
+
+      if (erroMembro) {
+        console.error(
+          'Convite enviado, mas falhou o registo do membro:',
+          erroMembro.message,
+        )
+
+        return res.status(500).json({
+          sucesso: false,
+          convite_enviado: true,
+          organizacao_id: organizacao.id,
+          mensagem:
+            'O convite foi enviado, mas não foi possível registar a associação. A organização permanece pendente e precisa de recuperação administrativa.',
+        })
+      }
+
+      // 4. Registar a decisão do pedido.
+      const { data: pedidoAtualizado, error: erroAtualizacao } =
+        await supabase
+          .from('pedidos_acesso')
+          .update({
+            estado: 'aprovado',
+            organizacao_id: organizacao.id,
+            atualizado_em: new Date().toISOString(),
+          })
+          .eq('id', id)
+          .eq('estado', 'pendente')
+          .select('id')
+          .maybeSingle()
+
+      if (erroAtualizacao || !pedidoAtualizado) {
+        console.error(
+          'Convite enviado, mas falhou a atualização do pedido:',
+          erroAtualizacao?.message || 'O pedido já foi alterado.',
+        )
+
+        return res.status(409).json({
+          sucesso: false,
+          convite_enviado: true,
+          organizacao_id: organizacao.id,
+          mensagem:
+            'O convite foi enviado, mas o pedido não pôde ser finalizado. A organização permanece pendente e precisa de recuperação administrativa.',
+        })
+      }
+
+      // 5. Ativar a organização apenas após registar o membro e o pedido.
+      const { data: organizacaoAtiva, error: erroAtivacao } = await supabase
+        .from('organizacoes')
+        .update({ estado: 'ativa' })
+        .eq('id', organizacao.id)
+        .eq('estado', 'pendente')
+        .select('id')
+        .maybeSingle()
+
+      if (erroAtivacao || !organizacaoAtiva) {
+        console.error(
+          'Pedido aprovado, mas falhou a ativação da organização:',
+          erroAtivacao?.message || 'A organização não foi ativada.',
+        )
+
+        return res.status(500).json({
+          sucesso: false,
+          convite_enviado: true,
+          organizacao_id: organizacao.id,
+          mensagem:
+            'O convite foi enviado e o pedido registado, mas a organização continua pendente. É necessária recuperação administrativa.',
+        })
+      }
+
+      return res.json({
+        sucesso: true,
+        convite_enviado: conviteEnviado,
+        organizacao_id: organizacao.id,
+        mensagem:
+          'Pedido aprovado, organização criada e convite enviado. O responsável ainda precisa de aceitar o convite para concluir a configuração da conta.',
+      })
+    } catch (error) {
+      console.error('Erro ao processar decisão:', error.message)
+
+      // Só limpar automaticamente se ainda não tiver sido enviado o convite.
+      if (organizacaoCriadaId && !conviteEnviado) {
+        const { error: erroLimpeza } = await supabase
+          .from('organizacoes')
+          .delete()
+          .eq('id', organizacaoCriadaId)
+          .eq('estado', 'pendente')
+
+        if (erroLimpeza) {
+          console.error(
+            'Erro ao limpar organização pendente:',
+            erroLimpeza.message,
+          )
+        }
+      }
+
+      return res.status(500).json({
+        sucesso: false,
+        convite_enviado: conviteEnviado,
+        mensagem: conviteEnviado
+          ? 'Ocorreu um erro depois do envio do convite. Verifica o estado do pedido e da organização antes de tentar novamente.'
+          : 'Ocorreu um erro ao processar a decisão.',
+      })
+    }
+  },
+)
+
+
+app.post(
+  '/api/organizacao/aceitar-convite',
+  exigirAutenticacao,
+  async (req, res) => {
+    try {
+      const utilizadorId = req.user.id
+      const emailUtilizador = req.user.email?.trim().toLowerCase()
+
+      if (!emailUtilizador) {
+        return res.status(403).json({
+          sucesso: false,
+          mensagem: 'Não foi possível validar o email da conta.',
+        })
+      }
+
+      if (!req.user.email_confirmed_at) {
+        return res.status(403).json({
+          sucesso: false,
+          mensagem: 'É necessário confirmar o email antes de ativar o acesso.',
+        })
+      }
+
+      // Encontrar a associação pendente deste utilizador.
+      const { data: membro, error: erroMembro } = await supabase
+        .from('membros_organizacao')
+        .select('id, organizacao_id, estado')
+        .eq('utilizador_id', utilizadorId)
+        .eq('estado', 'convite_pendente')
+        .maybeSingle()
+
+      if (erroMembro) {
+        console.error('Erro ao consultar associação:', erroMembro.message)
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível validar a associação à organização.',
+        })
+      }
+
+      if (!membro) {
+        // Permitir repetição segura se o convite já tiver sido concluído.
+        const { data: membroAtivo, error: erroAtivo } = await supabase
+          .from('membros_organizacao')
+          .select('id')
+          .eq('utilizador_id', utilizadorId)
+          .eq('estado', 'ativo')
+          .maybeSingle()
+
+        if (erroAtivo) {
+          return res.status(500).json({
+            sucesso: false,
+            mensagem: 'Não foi possível verificar o estado do acesso.',
+          })
+        }
+
+        if (membroAtivo) {
+          return res.json({
+            sucesso: true,
+            mensagem: 'O acesso à organização já está ativo.',
+          })
+        }
+
+        return res.status(404).json({
+          sucesso: false,
+          mensagem: 'Não existe um convite pendente para esta conta.',
+        })
+      }
+
+      // Confirmar que o email corresponde ao contacto da organização.
+      const { data: organizacao, error: erroOrganizacao } = await supabase
+        .from('organizacoes')
+        .select('id, email_contacto, estado')
+        .eq('id', membro.organizacao_id)
+        .maybeSingle()
+
+      if (erroOrganizacao || !organizacao) {
+        console.error(
+          'Erro ao consultar organização:',
+          erroOrganizacao?.message,
+        )
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível validar a organização.',
+        })
+      }
+
+      if (
+        organizacao.estado !== 'ativa' ||
+        organizacao.email_contacto.trim().toLowerCase() !== emailUtilizador
+      ) {
+        return res.status(403).json({
+          sucesso: false,
+          mensagem: 'A conta não corresponde ao convite desta organização.',
+        })
+      }
+
+      // Ativar apenas a associação deste utilizador autenticado.
+      const { data: membroAtivado, error: erroAtivacao } = await supabase
+        .from('membros_organizacao')
+        .update({ estado: 'ativo' })
+        .eq('id', membro.id)
+        .eq('utilizador_id', utilizadorId)
+        .eq('estado', 'convite_pendente')
+        .select('id')
+        .maybeSingle()
+
+      if (erroAtivacao) {
+        console.error('Erro ao ativar associação:', erroAtivacao.message)
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível ativar o acesso.',
+        })
+      }
+
+      if (!membroAtivado) {
+        return res.status(409).json({
+          sucesso: false,
+          mensagem: 'O estado do convite foi alterado. Atualiza a aplicação.',
+        })
+      }
+
+      return res.json({
+        sucesso: true,
+        mensagem: 'Convite aceite. O acesso à organização está ativo.',
+      })
+    } catch (error) {
+      console.error('Erro ao aceitar convite:', error.message)
+
+      return res.status(500).json({
+        sucesso: false,
+        mensagem: 'Ocorreu um erro ao concluir o convite.',
+      })
+    }
+  },
+)
+
 
 app.listen(PORT, () => {
   console.log(`Servidor LEIA ativo em http://localhost:${PORT}`)

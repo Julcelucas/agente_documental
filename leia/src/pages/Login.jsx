@@ -148,6 +148,19 @@ export default function Login({ onLoginSuccess }) {
                 <p className="text-center text-xs leading-5 text-[#898A81]">
                   Acesso exclusivo a utilizadores autorizados.
                 </p>
+
+                <div className="mt-5 text-center">
+                  <p className="text-sm text-[#696B63]">
+                    A sua organização ainda não tem acesso?
+                  </p>
+
+                  <a
+                    href="/solicitar-acesso"
+                    className="mt-2 inline-flex items-center justify-center text-sm font-semibold text-[#59664C] underline decoration-[#A8B09D] underline-offset-4 transition hover:text-[#46523B]"
+                  >
+                    Solicitar acesso à LEIA
+                  </a>
+                </div>
               </div>
             </div>
 
