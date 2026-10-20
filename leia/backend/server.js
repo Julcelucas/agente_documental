@@ -8,7 +8,7 @@ import { GoogleGenAI } from '@google/genai'
 import { supabase } from './supabase.js'
 
 const app = express()
-const PORT = 3000
+const PORT = Number(process.env.PORT) || 3000
 const BUCKET = 'documentos-leia'
 const MODELO_GEMINI = 'gemini-3.5-flash-lite'
 const TAMANHO_MAXIMO_TEXTO = 500000
@@ -22,19 +22,17 @@ const genAI = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
 })
 
-app.use(
-  cors({
-    origin: 'http://localhost:5173',
-  }),
-)
-
+app.use(cors({ origin: 'http://localhost:5173' }))
 app.use(express.json({ limit: '15mb' }))
 
-// Autenticação através do Supabase Auth.
+// --------------------------------------------------
+// AUTENTICAÇÃO
+// --------------------------------------------------
+
 async function exigirAutenticacao(req, res, next) {
   const cabecalho = req.headers.authorization
 
-  if (!cabecalho || !cabecalho.startsWith('Bearer ')) {
+  if (!cabecalho?.startsWith('Bearer ')) {
     return res.status(401).json({
       sucesso: false,
       mensagem: 'Autenticação necessária. Inicia sessão para continuar.',
@@ -72,7 +70,10 @@ async function exigirAutenticacao(req, res, next) {
   }
 }
 
-// Verifica se o utilizador pertence a uma organização activa.
+// --------------------------------------------------
+// MEMBRO E ORGANIZAÇÃO ATIVA
+// --------------------------------------------------
+
 async function exigirMembroOrganizacao(req, res, next) {
   try {
     const utilizadorId = req.user?.id
@@ -84,18 +85,16 @@ async function exigirMembroOrganizacao(req, res, next) {
       })
     }
 
-    const { data: membro, error: erroMembro } = await supabase
+    // Não assumir que um utilizador pertence a uma única organização.
+    const { data: membros, error: erroMembros } = await supabase
       .from('membros_organizacao')
       .select('id, organizacao_id, funcao, estado')
       .eq('utilizador_id', utilizadorId)
       .eq('estado', 'ativo')
-      .maybeSingle()
+      .limit(2)
 
-    if (erroMembro) {
-      console.error(
-        'Erro ao verificar adesão à organização:',
-        erroMembro.message,
-      )
+    if (erroMembros) {
+      console.error('Erro ao consultar membros:', erroMembros.message)
 
       return res.status(500).json({
         sucesso: false,
@@ -103,12 +102,23 @@ async function exigirMembroOrganizacao(req, res, next) {
       })
     }
 
-    if (!membro) {
+    if (!membros?.length) {
       return res.status(403).json({
         sucesso: false,
-        mensagem: 'Não tens uma adesão activa a uma organização.',
+        mensagem: 'Não tens uma adesão ativa a uma organização.',
       })
     }
+
+    if (membros.length > 1) {
+      return res.status(409).json({
+        sucesso: false,
+        codigo: 'SELECAO_ORGANIZACAO_NECESSARIA',
+        mensagem:
+          'A tua conta pertence a várias organizações. É necessário selecionar uma organização antes de continuar.',
+      })
+    }
+
+    const membro = membros[0]
 
     const { data: organizacao, error: erroOrganizacao } = await supabase
       .from('organizacoes')
@@ -118,10 +128,7 @@ async function exigirMembroOrganizacao(req, res, next) {
       .maybeSingle()
 
     if (erroOrganizacao) {
-      console.error(
-        'Erro ao verificar organização:',
-        erroOrganizacao.message,
-      )
+      console.error('Erro ao consultar organização:', erroOrganizacao.message)
 
       return res.status(500).json({
         sucesso: false,
@@ -132,7 +139,7 @@ async function exigirMembroOrganizacao(req, res, next) {
     if (!organizacao) {
       return res.status(403).json({
         sucesso: false,
-        mensagem: 'A organização não está activa.',
+        mensagem: 'A organização não está ativa.',
       })
     }
 
@@ -141,10 +148,7 @@ async function exigirMembroOrganizacao(req, res, next) {
 
     return next()
   } catch (error) {
-    console.error(
-      'Erro na autorização da organização:',
-      error.message,
-    )
+    console.error('Erro na autorização da organização:', error.message)
 
     return res.status(500).json({
       sucesso: false,
@@ -153,7 +157,10 @@ async function exigirMembroOrganizacao(req, res, next) {
   }
 }
 
- // Verifica se o utilizador tem permissões de gestão na LEIA.
+// --------------------------------------------------
+// ADMINISTRAÇÃO GLOBAL DA LEIA
+// --------------------------------------------------
+
 async function exigirGestorLEIA(req, res, next) {
   try {
     const { data, error } = await supabase
@@ -181,7 +188,7 @@ async function exigirGestorLEIA(req, res, next) {
 
     return next()
   } catch (error) {
-    console.error('Erro ao verificar permissões de gestor:', error.message)
+    console.error('Erro ao verificar permissões:', error.message)
 
     return res.status(500).json({
       sucesso: false,
@@ -190,9 +197,10 @@ async function exigirGestorLEIA(req, res, next) {
   }
 }
 
+// --------------------------------------------------
+// UPLOAD
+// --------------------------------------------------
 
-// Upload em memória. O ficheiro só será guardado no Storage
-// depois de a análise com IA terminar com sucesso.
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -214,16 +222,19 @@ const upload = multer({
       tiposPermitidos.includes(file.mimetype) &&
       extensoesPermitidas.test(file.originalname)
     ) {
-      callback(null, true)
-    } else {
-      callback(
-        new Error('Formato não permitido. Envia PDF, JPG ou PNG.'),
-      )
+      return callback(null, true)
     }
+
+    return callback(
+      new Error('Formato não permitido. Envia PDF, JPG ou PNG.'),
+    )
   },
 })
 
-// Verificação básica do servidor.
+// --------------------------------------------------
+// ESTADO DO SERVIDOR
+// --------------------------------------------------
+
 app.get('/', (req, res) => {
   res.json({
     nome: 'LEIA',
@@ -239,98 +250,109 @@ app.get('/api/health', (req, res) => {
   })
 })
 
+// --------------------------------------------------
+// LISTAR DOCUMENTOS DA ORGANIZAÇÃO
+// --------------------------------------------------
 
-/**
- * Lista os documentos do utilizador autenticado.
- * Devolve apenas os dados necessários para a tabela e os indicadores.
- */
-app.get('/api/documentos', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
-  try {
-    const { data, error } = await supabase
-      .from('documentos')
-      .select(
-        'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em',
-      )
-      .eq('user_id', req.user.id)
-      .order('criado_em', { ascending: false })
+app.get(
+  '/api/documentos',
+  exigirAutenticacao,
+  exigirMembroOrganizacao,
+  async (req, res) => {
+    try {
+      const { data, error } = await supabase
+        .from('documentos')
+        .select(
+          'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em',
+        )
+        .eq('organizacao_id', req.organizacaoId)
+        .order('criado_em', { ascending: false })
 
-    if (error) {
+      if (error) {
+        console.error('Erro ao listar documentos:', error.message)
+
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível consultar os documentos.',
+        })
+      }
+
+      return res.json({
+        sucesso: true,
+        total: data.length,
+        documentos: data,
+      })
+    } catch (error) {
       console.error('Erro ao listar documentos:', error.message)
 
       return res.status(500).json({
         sucesso: false,
-        mensagem: 'Não foi possível consultar os documentos.',
+        mensagem: 'Ocorreu um erro ao consultar os documentos.',
       })
     }
+  },
+)
 
-    return res.json({
-      sucesso: true,
-      total: data.length,
-      documentos: data,
-    })
-  } catch (error) {
-    console.error('Erro inesperado ao listar documentos:', error.message)
+// --------------------------------------------------
+// CONSULTAR UM DOCUMENTO DA ORGANIZAÇÃO
+// --------------------------------------------------
 
-    return res.status(500).json({
-      sucesso: false,
-      mensagem: 'Ocorreu um erro ao consultar os documentos.',
-    })
-  }
-})
+app.get(
+  '/api/documentos/:id',
+  exigirAutenticacao,
+  exigirMembroOrganizacao,
+  async (req, res) => {
+    try {
+      const { id } = req.params
 
+      const { data, error } = await supabase
+        .from('documentos')
+        .select(
+          'id, organizacao_id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em, resultado_analise',
+        )
+        .eq('id', id)
+        .eq('organizacao_id', req.organizacaoId)
+        .maybeSingle()
 
-// Consulta um documento específico do utilizador autenticado.
-app.get('/api/documentos/:id', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
-  try {
-    const { id } = req.params
+      if (error) {
+        console.error('Erro ao consultar documento:', error.message)
 
-    const { data, error } = await supabase
-      .from('documentos')
-      .select(
-        'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em, resultado_analise',
-      )
-      .eq('id', id)
-      .eq('user_id', req.user.id)
-      .maybeSingle()
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível consultar o documento.',
+        })
+      }
 
-    if (error) {
+      if (!data) {
+        return res.status(404).json({
+          sucesso: false,
+          mensagem: 'Documento não encontrado.',
+        })
+      }
+
+      return res.json({
+        sucesso: true,
+        documento: data,
+      })
+    } catch (error) {
       console.error('Erro ao consultar documento:', error.message)
 
       return res.status(500).json({
         sucesso: false,
-        mensagem: 'Não foi possível consultar o documento.',
+        mensagem: 'Ocorreu um erro ao consultar o documento.',
       })
     }
+  },
+)
 
-    if (!data) {
-      return res.status(404).json({
-        sucesso: false,
-        mensagem: 'Documento não encontrado.',
-      })
-    }
+// --------------------------------------------------
+// ANALISAR E GUARDAR DOCUMENTO
+// --------------------------------------------------
 
-    return res.json({
-      sucesso: true,
-      documento: data,
-    })
-  } catch (error) {
-    console.error('Erro inesperado ao consultar documento:', error.message)
-
-    return res.status(500).json({
-      sucesso: false,
-      mensagem: 'Ocorreu um erro ao consultar o documento.',
-    })
-  }
-})
-
-// Analisa o texto e só depois guarda o documento e o resultado.
-// O frontend deve enviar multipart/form-data com:
-// - documento: ficheiro original
-// - texto: texto extraído
-// - nomeArquivo: nome original do ficheiro
 app.post(
   '/api/documentos/analisar-texto',
-  exigirAutenticacao, exigirMembroOrganizacao,
+  exigirAutenticacao,
+  exigirMembroOrganizacao,
   (req, res) => {
     upload.single('documento')(req, res, async erroUpload => {
       if (erroUpload) {
@@ -344,6 +366,8 @@ app.post(
         })
       }
 
+      let caminhoStorage = null
+
       try {
         const texto = req.body?.texto
         const nomeRecebido = req.body?.nomeArquivo
@@ -352,7 +376,7 @@ app.post(
         if (!ficheiro) {
           return res.status(400).json({
             sucesso: false,
-            mensagem: 'Envia o ficheiro original para concluir a análise e guardá-lo.',
+            mensagem: 'Envia o ficheiro original para concluir a análise.',
           })
         }
 
@@ -375,21 +399,16 @@ app.post(
             ? nomeRecebido.trim().slice(0, 255)
             : ficheiro.originalname.slice(0, 255)
 
-        // Recupera a preferência do utilizador.
-        const {
-          data: preferencias,
-          error: erroPreferencias,
-        } = await supabase
-          .from('preferencias_leia')
-          .select('nivel_revisao')
-          .eq('user_id', req.user.id)
-          .maybeSingle()
+        // Preferências continuam associadas ao utilizador.
+        const { data: preferencias, error: erroPreferencias } =
+          await supabase
+            .from('preferencias_leia')
+            .select('nivel_revisao')
+            .eq('user_id', req.user.id)
+            .maybeSingle()
 
         if (erroPreferencias) {
-          console.error(
-            'Erro ao consultar preferências:',
-            erroPreferencias.message,
-          )
+          console.error('Erro ao consultar preferências:', erroPreferencias.message)
 
           return res.status(500).json({
             sucesso: false,
@@ -516,9 +535,7 @@ ${texto}`,
           },
         })
 
-        const conteudo = resposta.text
-
-        if (!conteudo) {
+        if (!resposta.text) {
           return res.status(502).json({
             sucesso: false,
             mensagem: 'A Gemini API não devolveu conteúdo para análise. O documento não foi guardado.',
@@ -528,7 +545,7 @@ ${texto}`,
         let analise
 
         try {
-          analise = JSON.parse(conteudo)
+          analise = JSON.parse(resposta.text)
         } catch {
           console.error('A Gemini API devolveu JSON inválido.')
 
@@ -538,22 +555,14 @@ ${texto}`,
           })
         }
 
-        if (
-          !analise ||
-          typeof analise !== 'object' ||
-          Array.isArray(analise)
-        ) {
+        if (!analise || typeof analise !== 'object' || Array.isArray(analise)) {
           return res.status(502).json({
             sucesso: false,
             mensagem: 'A IA devolveu um resultado inválido. O documento não foi guardado.',
           })
         }
 
-        // Normaliza as coleções devolvidas pela IA.
-        const campos = Array.isArray(analise.campos)
-          ? analise.campos
-          : []
-
+        const campos = Array.isArray(analise.campos) ? analise.campos : []
         analise.campos = campos
 
         const camposParaRevisao = []
@@ -571,6 +580,8 @@ ${texto}`,
             .replace(/[\u0300-\u036f]/g, '')
             .trim()
 
+          const evidencia = String(campo.evidencia ?? '').trim()
+          const motivoIA = String(campo.motivo_revisao ?? '').trim()
           const motivos = []
 
           const valorNormalizado = valor
@@ -584,48 +595,28 @@ ${texto}`,
               valorNormalizado,
             )
 
-          const confiancaBaixa =
-            confianca === 'baixa' || confianca === 'low'
-
-          const confiancaMedia =
-            confianca === 'media' || confianca === 'medium'
-
-          const confiancaAlta =
-            confianca === 'alta' || confianca === 'high'
-
-          const evidencia = String(campo.evidencia ?? '').trim()
-          const motivoIA = String(campo.motivo_revisao ?? '').trim()
+          const confiancaBaixa = ['baixa', 'low'].includes(confianca)
+          const confiancaMedia = ['media', 'medium'].includes(confianca)
+          const confiancaAlta = ['alta', 'high'].includes(confianca)
 
           if (!valor) {
             motivos.push('Valor em falta')
           } else if (valorNaoIdentificado) {
-            motivos.push(
-              'A informação não foi identificada de forma utilizável',
-            )
+            motivos.push('A informação não foi identificada de forma utilizável')
           }
 
           if (confiancaBaixa) {
             motivos.push('Confiança baixa na extração')
           } else if (confiancaMedia) {
             if (nivelRevisao === 'alta') {
-              motivos.push(
-                'Nível de revisão alta: confirmar campo de confiança média',
-              )
-            } else if (
-              nivelRevisao === 'media' &&
-              (!evidencia || motivoIA)
-            ) {
-              motivos.push(
-                'Confiança média com evidência insuficiente ou motivo de revisão indicado pela IA',
-              )
+              motivos.push('Nível de revisão alta: confirmar campo de confiança média')
+            } else if (nivelRevisao === 'media' && (!evidencia || motivoIA)) {
+              motivos.push('Confiança média com evidência insuficiente ou motivo de revisão indicado pela IA')
             }
           } else if (!confiancaAlta) {
-            motivos.push(
-              'Confiança não informada ou não reconhecida',
-            )
+            motivos.push('Confiança não informada ou não reconhecida')
           }
 
-          // A recomendação explícita da IA prevalece em todos os níveis.
           if (campo.requer_revisao === true) {
             motivos.push('A IA recomendou revisão deste campo')
           }
@@ -639,7 +630,6 @@ ${texto}`,
           if (motivosUnicos.length > 0) {
             campo.requer_revisao = true
             campo.motivos_revisao = motivosUnicos
-
             campo.estado_verificacao = valorNaoIdentificado
               ? 'nao_foi_possivel_verificar'
               : 'requer_revisao'
@@ -671,103 +661,79 @@ ${texto}`,
         analise.alertas = alertasGerais
 
         const requerRevisao =
-          camposParaRevisao.length > 0 ||
-          alertasGerais.length > 0
+          camposParaRevisao.length > 0 || alertasGerais.length > 0
 
         analise.verificacao_regras = {
           nivel_revisao_aplicado: nivelRevisao,
-
-          estado: requerRevisao
-            ? 'requer_revisao'
-            : 'sem_alertas_automaticos',
-
+          estado: requerRevisao ? 'requer_revisao' : 'sem_alertas_automaticos',
           total_campos: campos.length,
-
-          total_campos_para_revisao:
-            camposParaRevisao.length,
-
+          total_campos_para_revisao: camposParaRevisao.length,
           total_campos_sem_alertas: campos.filter(
-            campo =>
-              campo?.estado_verificacao === 'sem_alertas_detectados',
+            campo => campo?.estado_verificacao === 'sem_alertas_detectados',
           ).length,
-
-          total_campos_nao_verificaveis:
-            camposNaoVerificaveis.length,
-
+          total_campos_nao_verificaveis: camposNaoVerificaveis.length,
           campos_para_revisao: camposParaRevisao,
-
           campos_nao_verificaveis: camposNaoVerificaveis,
-
           alertas_gerais: alertasGerais,
         }
 
-        // A análise já terminou com sucesso.
-        // Só agora começamos a guardar o documento original.
-        const extensao = ficheiro.originalname
-          .split('.')
-          .pop()
-          .toLowerCase()
-
+        // O caminho de armazenamento fica dentro da organização.
+        const extensao = ficheiro.originalname.split('.').pop().toLowerCase()
         const nomeArmazenado = `${randomUUID()}.${extensao}`
-        const caminho = `documentos/${nomeArmazenado}`
+
+        caminhoStorage =
+          `organizacoes/${req.organizacaoId}/documentos/${nomeArmazenado}`
 
         const { error: erroUploadStorage } = await supabase.storage
           .from(BUCKET)
-          .upload(caminho, ficheiro.buffer, {
+          .upload(caminhoStorage, ficheiro.buffer, {
             contentType: ficheiro.mimetype,
             upsert: false,
           })
 
         if (erroUploadStorage) {
-          console.error(
-            'Erro ao guardar o ficheiro no Storage:',
-            erroUploadStorage.message,
-          )
+          console.error('Erro no Storage:', erroUploadStorage.message)
+          caminhoStorage = null
 
           return res.status(502).json({
             sucesso: false,
-            mensagem: 'A análise terminou, mas não foi possível guardar o ficheiro. Nenhum registo foi criado.',
+            mensagem: 'A análise terminou, mas não foi possível guardar o ficheiro.',
           })
         }
 
-        // O documento e a análise são registados juntos.
         const { data: documento, error: erroBaseDados } = await supabase
           .from('documentos')
           .insert({
             user_id: req.user.id,
+            organizacao_id: req.organizacaoId,
             nome_arquivo: nomeArquivo,
             tipo_mime: ficheiro.mimetype,
             tamanho_bytes: ficheiro.size,
-            caminho_armazenamento: caminho,
+            caminho_armazenamento: caminhoStorage,
             resultado_analise: analise,
             estado: 'analisado',
           })
           .select(
-            'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em, resultado_analise',
+            'id, organizacao_id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em, resultado_analise',
           )
           .single()
 
         if (erroBaseDados) {
-          console.error(
-            'Erro ao guardar documento na base de dados:',
-            erroBaseDados.message,
-          )
+          console.error('Erro ao guardar documento:', erroBaseDados.message)
 
-          // Evita deixar o ficheiro órfão no Storage.
           const { error: erroRemocao } = await supabase.storage
             .from(BUCKET)
-            .remove([caminho])
+            .remove([caminhoStorage])
 
           if (erroRemocao) {
-            console.error(
-              'Não foi possível remover o ficheiro após a falha:',
-              erroRemocao.message,
-            )
+            console.error('Erro ao remover ficheiro órfão:', erroRemocao.message)
           }
+
+          caminhoStorage = null
 
           return res.status(502).json({
             sucesso: false,
-            mensagem: 'A análise terminou, mas não foi possível registar o documento e o resultado. Tenta novamente.',
+            mensagem: 'A análise terminou, mas não foi possível registar o documento. Tenta novamente.',
           })
         }
 
@@ -782,37 +748,29 @@ ${texto}`,
       } catch (error) {
         console.error('Erro na análise documental:', error)
 
+        // Se ocorreu uma falha depois do upload, tenta remover o ficheiro.
+        if (caminhoStorage) {
+          const { error: erroRemocao } = await supabase.storage
+            .from(BUCKET)
+            .remove([caminhoStorage])
+
+          if (erroRemocao) {
+            console.error('Erro ao limpar ficheiro após falha:', erroRemocao.message)
+          }
+        }
+
         return res.status(502).json({
           sucesso: false,
-          mensagem:
-            'Não foi possível concluir a análise. O documento não foi guardado. Verifica a API e tenta novamente.',
+          mensagem: 'Não foi possível concluir a análise. Verifica a API e tenta novamente.',
         })
       }
     })
   },
 )
 
-// Respostas JSON para erros de tamanho do corpo e outros erros do Express.
-app.use((error, req, res, next) => {
-  if (res.headersSent) {
-    return next(error)
-  }
-
-  if (error?.type === 'entity.too.large') {
-    return res.status(413).json({
-      sucesso: false,
-      mensagem: 'O pedido excede o tamanho permitido pelo servidor.',
-    })
-  }
-
-  console.error('Erro inesperado no servidor:', error.message)
-
-  return res.status(500).json({
-    sucesso: false,
-    mensagem: 'Ocorreu um erro interno no servidor.',
-  })
-})
-
+// --------------------------------------------------
+// PEDIDOS DE ACESSO
+// --------------------------------------------------
 
 app.get(
   '/api/gestor/pedidos-acesso',
@@ -826,7 +784,7 @@ app.get(
         .order('criado_em', { ascending: false })
 
       if (error) {
-        console.error('Erro ao consultar pedidos de acesso:', error.message)
+        console.error('Erro ao consultar pedidos:', error.message)
 
         return res.status(500).json({
           sucesso: false,
@@ -834,21 +792,17 @@ app.get(
         })
       }
 
-      return res.json({
-        sucesso: true,
-        pedidos: data,
-      })
+      return res.json({ sucesso: true, pedidos: data })
     } catch (error) {
-      console.error('Erro na rota de pedidos de acesso:', error.message)
+      console.error('Erro na rota de pedidos:', error.message)
 
       return res.status(500).json({
         sucesso: false,
         mensagem: 'Ocorreu um erro ao consultar os pedidos.',
       })
     }
-  }
+  },
 )
-
 
 app.post('/api/pedidos-acesso', async (req, res) => {
   try {
@@ -860,22 +814,22 @@ app.post('/api/pedidos-acesso', async (req, res) => {
     } = req.body
 
     if (
-      !nome_organizacao?.trim() ||
-      !email_contacto?.trim() ||
-      !nome_responsavel?.trim()
+      typeof nome_organizacao !== 'string' ||
+      typeof email_contacto !== 'string' ||
+      typeof nome_responsavel !== 'string' ||
+      !nome_organizacao.trim() ||
+      !email_contacto.trim() ||
+      !nome_responsavel.trim()
     ) {
       return res.status(400).json({
         sucesso: false,
-        mensagem:
-          'Preenche o nome da organização, o email e o nome do responsável.',
+        mensagem: 'Preenche o nome da organização, o email e o nome do responsável.',
       })
     }
 
     const email = email_contacto.trim().toLowerCase()
 
-    const emailValido = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-
-    if (!emailValido) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({
         sucesso: false,
         mensagem: 'Introduz um endereço de email válido.',
@@ -886,7 +840,7 @@ app.post('/api/pedidos-acesso', async (req, res) => {
       nome_organizacao.trim().length > 200 ||
       nome_responsavel.trim().length > 200 ||
       email.length > 254 ||
-      (setor_atividade?.length || 0) > 150
+      (typeof setor_atividade === 'string' && setor_atividade.length > 150)
     ) {
       return res.status(400).json({
         sucesso: false,
@@ -900,13 +854,16 @@ app.post('/api/pedidos-acesso', async (req, res) => {
         nome_organizacao: nome_organizacao.trim(),
         email_contacto: email,
         nome_responsavel: nome_responsavel.trim(),
-        setor_atividade: setor_atividade?.trim() || null,
+        setor_atividade:
+          typeof setor_atividade === 'string'
+            ? setor_atividade.trim() || null
+            : null,
       })
       .select('id, estado, criado_em')
       .single()
 
     if (error) {
-      console.error('Erro ao registar pedido de acesso:', error.message)
+      console.error('Erro ao registar pedido:', error.message)
 
       return res.status(500).json({
         sucesso: false,
@@ -920,7 +877,7 @@ app.post('/api/pedidos-acesso', async (req, res) => {
       pedido: data,
     })
   } catch (error) {
-    console.error('Erro na rota de pedido de acesso:', error.message)
+    console.error('Erro ao submeter pedido:', error.message)
 
     return res.status(500).json({
       sucesso: false,
@@ -929,7 +886,9 @@ app.post('/api/pedidos-acesso', async (req, res) => {
   }
 })
 
-
+// --------------------------------------------------
+// APROVAR OU RECUSAR PEDIDOS
+// --------------------------------------------------
 
 app.post(
   '/api/gestor/pedidos-acesso/:id/decisao',
@@ -989,7 +948,6 @@ app.post(
         })
       }
 
-      // Recusar um pedido não cria organização nem envia convite.
       if (decisao === 'recusar') {
         const { data, error } = await supabase
           .from('pedidos_acesso')
@@ -1031,7 +989,6 @@ app.post(
         })
       }
 
-      // 1. Criar a organização como pendente.
       const { data: organizacao, error: erroOrganizacao } = await supabase
         .from('organizacoes')
         .insert({
@@ -1053,7 +1010,6 @@ app.post(
 
       organizacaoCriadaId = organizacao.id
 
-      // 2. Enviar o convite para o email do responsável.
       const { data: convite, error: erroConvite } =
         await supabase.auth.admin.inviteUserByEmail(
           pedido.email_contacto,
@@ -1080,10 +1036,7 @@ app.post(
           .eq('estado', 'pendente')
 
         if (erroLimpeza) {
-          console.error(
-            'Erro ao limpar organização pendente:',
-            erroLimpeza.message,
-          )
+          console.error('Erro ao limpar organização pendente:', erroLimpeza.message)
         } else {
           organizacaoCriadaId = null
         }
@@ -1098,7 +1051,6 @@ app.post(
 
       conviteEnviado = true
 
-      // 3. Registar o responsável como administrador pendente.
       const { error: erroMembro } = await supabase
         .from('membros_organizacao')
         .insert({
@@ -1109,21 +1061,16 @@ app.post(
         })
 
       if (erroMembro) {
-        console.error(
-          'Convite enviado, mas falhou o registo do membro:',
-          erroMembro.message,
-        )
+        console.error('Falha ao registar membro:', erroMembro.message)
 
         return res.status(500).json({
           sucesso: false,
           convite_enviado: true,
           organizacao_id: organizacao.id,
-          mensagem:
-            'O convite foi enviado, mas não foi possível registar a associação. A organização permanece pendente e precisa de recuperação administrativa.',
+          mensagem: 'O convite foi enviado, mas a associação não foi registada. É necessária recuperação administrativa.',
         })
       }
 
-      // 4. Registar a decisão do pedido.
       const { data: pedidoAtualizado, error: erroAtualizacao } =
         await supabase
           .from('pedidos_acesso')
@@ -1139,7 +1086,7 @@ app.post(
 
       if (erroAtualizacao || !pedidoAtualizado) {
         console.error(
-          'Convite enviado, mas falhou a atualização do pedido:',
+          'Falha ao atualizar pedido:',
           erroAtualizacao?.message || 'O pedido já foi alterado.',
         )
 
@@ -1147,23 +1094,22 @@ app.post(
           sucesso: false,
           convite_enviado: true,
           organizacao_id: organizacao.id,
-          mensagem:
-            'O convite foi enviado, mas o pedido não pôde ser finalizado. A organização permanece pendente e precisa de recuperação administrativa.',
+          mensagem: 'O convite foi enviado, mas o pedido não pôde ser finalizado. É necessária recuperação administrativa.',
         })
       }
 
-      // 5. Ativar a organização apenas após registar o membro e o pedido.
-      const { data: organizacaoAtiva, error: erroAtivacao } = await supabase
-        .from('organizacoes')
-        .update({ estado: 'ativa' })
-        .eq('id', organizacao.id)
-        .eq('estado', 'pendente')
-        .select('id')
-        .maybeSingle()
+      const { data: organizacaoAtiva, error: erroAtivacao } =
+        await supabase
+          .from('organizacoes')
+          .update({ estado: 'ativa' })
+          .eq('id', organizacao.id)
+          .eq('estado', 'pendente')
+          .select('id')
+          .maybeSingle()
 
       if (erroAtivacao || !organizacaoAtiva) {
         console.error(
-          'Pedido aprovado, mas falhou a ativação da organização:',
+          'Falha ao ativar organização:',
           erroAtivacao?.message || 'A organização não foi ativada.',
         )
 
@@ -1171,8 +1117,7 @@ app.post(
           sucesso: false,
           convite_enviado: true,
           organizacao_id: organizacao.id,
-          mensagem:
-            'O convite foi enviado e o pedido registado, mas a organização continua pendente. É necessária recuperação administrativa.',
+          mensagem: 'O convite foi enviado e o pedido registado, mas a organização continua pendente.',
         })
       }
 
@@ -1180,13 +1125,11 @@ app.post(
         sucesso: true,
         convite_enviado: conviteEnviado,
         organizacao_id: organizacao.id,
-        mensagem:
-          'Pedido aprovado, organização criada e convite enviado. O responsável ainda precisa de aceitar o convite para concluir a configuração da conta.',
+        mensagem: 'Pedido aprovado, organização criada e convite enviado. O responsável precisa de aceitar o convite.',
       })
     } catch (error) {
       console.error('Erro ao processar decisão:', error.message)
 
-      // Só limpar automaticamente se ainda não tiver sido enviado o convite.
       if (organizacaoCriadaId && !conviteEnviado) {
         const { error: erroLimpeza } = await supabase
           .from('organizacoes')
@@ -1195,10 +1138,7 @@ app.post(
           .eq('estado', 'pendente')
 
         if (erroLimpeza) {
-          console.error(
-            'Erro ao limpar organização pendente:',
-            erroLimpeza.message,
-          )
+          console.error('Erro ao limpar organização:', erroLimpeza.message)
         }
       }
 
@@ -1206,13 +1146,16 @@ app.post(
         sucesso: false,
         convite_enviado: conviteEnviado,
         mensagem: conviteEnviado
-          ? 'Ocorreu um erro depois do envio do convite. Verifica o estado do pedido e da organização antes de tentar novamente.'
+          ? 'Ocorreu um erro depois do envio do convite. Verifica o estado do pedido e da organização.'
           : 'Ocorreu um erro ao processar a decisão.',
       })
     }
   },
 )
 
+// --------------------------------------------------
+// ACEITAR CONVITE
+// --------------------------------------------------
 
 app.post(
   '/api/organizacao/aceitar-convite',
@@ -1236,13 +1179,12 @@ app.post(
         })
       }
 
-      // Encontrar a associação pendente deste utilizador.
-      const { data: membro, error: erroMembro } = await supabase
+      const { data: membrosPendentes, error: erroMembro } = await supabase
         .from('membros_organizacao')
         .select('id, organizacao_id, estado')
         .eq('utilizador_id', utilizadorId)
         .eq('estado', 'convite_pendente')
-        .maybeSingle()
+        .limit(2)
 
       if (erroMembro) {
         console.error('Erro ao consultar associação:', erroMembro.message)
@@ -1253,14 +1195,13 @@ app.post(
         })
       }
 
-      if (!membro) {
-        // Permitir repetição segura se o convite já tiver sido concluído.
-        const { data: membroAtivo, error: erroAtivo } = await supabase
+      if (!membrosPendentes?.length) {
+        const { data: membrosAtivos, error: erroAtivo } = await supabase
           .from('membros_organizacao')
           .select('id')
           .eq('utilizador_id', utilizadorId)
           .eq('estado', 'ativo')
-          .maybeSingle()
+          .limit(2)
 
         if (erroAtivo) {
           return res.status(500).json({
@@ -1269,10 +1210,17 @@ app.post(
           })
         }
 
-        if (membroAtivo) {
+        if (membrosAtivos?.length === 1) {
           return res.json({
             sucesso: true,
             mensagem: 'O acesso à organização já está ativo.',
+          })
+        }
+
+        if (membrosAtivos?.length > 1) {
+          return res.status(409).json({
+            sucesso: false,
+            mensagem: 'A conta tem várias associações ativas. É necessária uma seleção de organização.',
           })
         }
 
@@ -1282,7 +1230,15 @@ app.post(
         })
       }
 
-      // Confirmar que o email corresponde ao contacto da organização.
+      if (membrosPendentes.length > 1) {
+        return res.status(409).json({
+          sucesso: false,
+          mensagem: 'Existem vários convites pendentes para esta conta. É necessária uma resolução administrativa.',
+        })
+      }
+
+      const membro = membrosPendentes[0]
+
       const { data: organizacao, error: erroOrganizacao } = await supabase
         .from('organizacoes')
         .select('id, email_contacto, estado')
@@ -1290,10 +1246,7 @@ app.post(
         .maybeSingle()
 
       if (erroOrganizacao || !organizacao) {
-        console.error(
-          'Erro ao consultar organização:',
-          erroOrganizacao?.message,
-        )
+        console.error('Erro ao consultar organização:', erroOrganizacao?.message)
 
         return res.status(500).json({
           sucesso: false,
@@ -1311,7 +1264,6 @@ app.post(
         })
       }
 
-      // Ativar apenas a associação deste utilizador autenticado.
       const { data: membroAtivado, error: erroAtivacao } = await supabase
         .from('membros_organizacao')
         .update({ estado: 'ativo' })
@@ -1352,6 +1304,28 @@ app.post(
   },
 )
 
+// --------------------------------------------------
+// TRATAMENTO DE ERROS
+// Deve ficar depois de todas as rotas.
+// --------------------------------------------------
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error)
+
+  if (error?.type === 'entity.too.large') {
+    return res.status(413).json({
+      sucesso: false,
+      mensagem: 'O pedido excede o tamanho permitido pelo servidor.',
+    })
+  }
+
+  console.error('Erro inesperado no servidor:', error.message)
+
+  return res.status(500).json({
+    sucesso: false,
+    mensagem: 'Ocorreu um erro interno no servidor.',
+  })
+})
 
 app.listen(PORT, () => {
   console.log(`Servidor LEIA ativo em http://localhost:${PORT}`)
