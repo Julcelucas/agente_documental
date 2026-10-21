@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FileSearch } from 'lucide-react'
-
+import { FileSearch, LoaderCircle } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import Login from './pages/Login'
 import Sidebar from './components/layout/Sidebar'
@@ -14,210 +13,83 @@ import AdminLEIA from './components/admin/AdminLEIA'
 import PedidoAcesso from './pages/PedidoAcesso'
 import AceitarConvite from './pages/AceitarConvite'
 
+const API_URL = 'http://localhost:3000'
+
 export default function App() {
   const [paginaAtual, setPaginaAtual] = useState('Dashboard')
   const [session, setSession] = useState(null)
   const [aVerificarSessao, setAVerificarSessao] = useState(true)
-  const [aTerminarSessao, setATerminarSessao] = useState(false)
   const [eGestorLEIA, setEGestorLEIA] = useState(false)
   const [aVerificarPermissao, setAVerificarPermissao] = useState(true)
 
   useEffect(() => {
     let ativo = true
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, novaSessao) => {
-      if (ativo) {
-        setSession(novaSessao)
-        setAVerificarSessao(false)
-      }
-    })
-
-    async function verificarSessao() {
-      const { data, error } = await supabase.auth.getSession()
-
+    supabase.auth.getSession().then(({ data }) => {
       if (!ativo) return
-
-      if (error) {
-        console.error('Erro ao verificar sessão:', error.message)
-        setSession(null)
-      } else {
-        setSession(data.session)
-      }
-
+      setSession(data.session)
       setAVerificarSessao(false)
-    }
+    })
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, novaSessao) => {
+      if (!ativo) return
+      setSession(novaSessao)
+      setAVerificarSessao(false)
+    })
+    return () => { ativo = false; listener.subscription.unsubscribe() }
+  }, [])
 
-    verificarSessao()
-
-    return () => {
-      ativo = false
-      subscription.unsubscribe()
-    }
+  useEffect(() => {
+    const tratarNavegacao = event => { if (event.detail) setPaginaAtual(event.detail) }
+    window.addEventListener('leia:navegar', tratarNavegacao)
+    return () => window.removeEventListener('leia:navegar', tratarNavegacao)
   }, [])
 
   useEffect(() => {
     let ativo = true
-
-    async function verificarPermissao() {
-      if (!session?.user?.id || !session?.access_token) {
+    async function verificarPermissaoGlobal() {
+      if (!session?.access_token) {
         setEGestorLEIA(false)
         setAVerificarPermissao(false)
         return
       }
-
       setAVerificarPermissao(true)
-
       try {
-        const resposta = await fetch(
-          'http://localhost:3000/api/gestor/pedidos-acesso',
-          {
-            headers: {
-              Authorization: `Bearer ${session.access_token}`,
-            },
-          },
-        )
-
-        if (ativo) {
-          setEGestorLEIA(resposta.ok)
-        }
-      } catch (error) {
-        console.error(
-          'Erro ao verificar permissões de gestor:',
-          error.message,
-        )
-
-        if (ativo) {
-          setEGestorLEIA(false)
-        }
-      } finally {
-        if (ativo) {
-          setAVerificarPermissao(false)
-        }
-      }
+        const resposta = await fetch(`${API_URL}/api/gestor/pedidos-acesso`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        })
+        if (!ativo) return
+        const eGestor = resposta.ok
+        setEGestorLEIA(eGestor)
+        if (eGestor) setPaginaAtual(atual => ['Visão geral', 'Organizações', 'Pedidos de acesso', 'Configurações'].includes(atual) ? atual : 'Visão geral')
+        else setPaginaAtual(atual => ['Visão geral', 'Organizações', 'Pedidos de acesso'].includes(atual) || atual === 'Configurações' && false ? 'Dashboard' : atual === 'Administração LEIA' ? 'Dashboard' : atual)
+      } catch {
+        if (ativo) { setEGestorLEIA(false); setPaginaAtual(atual => atual === 'Administração LEIA' ? 'Dashboard' : atual) }
+      } finally { if (ativo) setAVerificarPermissao(false) }
     }
+    verificarPermissaoGlobal()
+    return () => { ativo = false }
+  }, [session?.access_token])
 
-    verificarPermissao()
+  if (window.location.pathname === '/solicitar-acesso') return <PedidoAcesso />
+  if (window.location.pathname === '/aceitar-convite') return <AceitarConvite />
+  if (aVerificarSessao || session && aVerificarPermissao) return <div className="flex min-h-screen items-center justify-center bg-slate-50"><LoaderCircle className="animate-spin text-blue-600" size={28} /></div>
+  if (!session) return <Login />
 
-    return () => {
-      ativo = false
-    }
-  }, [session?.user?.id, session?.access_token])
+  const paginasGestor = ['Visão geral', 'Organizações', 'Pedidos de acesso', 'Configurações']
+  const paginaVisivel = eGestorLEIA ? (paginasGestor.includes(paginaAtual) ? paginaAtual : 'Visão geral') : paginaAtual
 
-  async function terminarSessao() {
-    if (aTerminarSessao) return
-
-    setATerminarSessao(true)
-
-    try {
-      const { error } = await supabase.auth.signOut()
-
-      if (error) {
-        console.error('Erro ao terminar sessão:', error.message)
-        window.alert(
-          'Não foi possível terminar a sessão. Tente novamente.',
-        )
-      }
-    } catch (error) {
-      console.error('Erro inesperado ao terminar sessão:', error)
-      window.alert('Ocorreu um erro ao terminar a sessão.')
-    } finally {
-      setATerminarSessao(false)
-    }
-  }
-
-const caminhoAtual = window.location.pathname
-
-if (caminhoAtual === '/solicitar-acesso') {
-  return <PedidoAcesso />
-}
-
-if (caminhoAtual === '/aceitar-convite') {
-  return <AceitarConvite />
-}
-
-  if (aVerificarSessao) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <p className="text-sm text-slate-500">
-          A verificar acesso à LEIA...
-        </p>
-      </div>
-    )
-  }
-
-  if (!session) {
-    return <Login onLoginSuccess={setSession} />
-  }
-
-  const utilizador = session.user
-
-  return (
-    <div className="min-h-screen bg-slate-50">
-      <div className="flex min-h-screen">
-        <Sidebar
-          paginaAtual={paginaAtual}
-          setPaginaAtual={setPaginaAtual}
-          user={utilizador}
-          eGestorLEIA={eGestorLEIA}
-          onLogout={terminarSessao}
-          aTerminarSessao={aTerminarSessao}
-        />
-
-        <div className="min-w-0 flex-1">
-          <Header
-            paginaAtual={paginaAtual}
-            setPaginaAtual={setPaginaAtual}
-            user={utilizador}
-            onLogout={terminarSessao}
-            aTerminarSessao={aTerminarSessao}
-          />
-
+  return <div className="min-h-screen bg-slate-50">
+    <Sidebar paginaAtual={paginaVisivel} setPaginaAtual={setPaginaAtual} user={session.user} eGestorLEIA={eGestorLEIA} />
+    <div className="min-h-screen min-w-0 lg:pl-72">
+      <Header paginaAtual={paginaVisivel} setPaginaAtual={setPaginaAtual} user={session.user} eGestorLEIA={eGestorLEIA} />
+      <main className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-8">
+        {eGestorLEIA ? <AdminLEIA paginaAtual={paginaVisivel} /> : <>
           {paginaAtual === 'Dashboard' && <Dashboard />}
-
-          {paginaAtual === 'Analisar documento' && (
-            <main className="p-6 md:p-8">
-              <div className="flex items-center gap-3">
-                <FileSearch size={28} className="text-blue-600" />
-                <h2 className="text-2xl font-bold text-slate-900">
-                  Analisar documento
-                </h2>
-              </div>
-
-              <p className="mt-2 text-sm text-slate-500">
-                Carregue um documento para preparar a sua verificação.
-              </p>
-
-              <DocumentUpload />
-            </main>
-          )}
-
+          {paginaAtual === 'Analisar documento' && <section><div className="mb-6 flex items-center gap-3"><div className="rounded-xl bg-blue-50 p-3 text-blue-600"><FileSearch size={22} /></div><div><h1 className="text-2xl font-bold text-slate-900">Analisar documento</h1><p className="text-sm text-slate-500">Extrai, analisa e revê informações documentais.</p></div></div><DocumentUpload /></section>}
           {paginaAtual === 'Processos' && <Processes />}
-
           {paginaAtual === 'Relatórios' && <Reports />}
-
           {paginaAtual === 'Configurações' && <Settings />}
-
-          {paginaAtual === 'Administração LEIA' &&
-            (aVerificarPermissao ? (
-              <main className="p-8 text-sm text-slate-500">
-                A verificar permissões...
-              </main>
-            ) : eGestorLEIA ? (
-              <AdminLEIA />
-            ) : (
-              <main className="p-8">
-                <h2 className="text-xl font-semibold text-slate-900">
-                  Acesso não autorizado
-                </h2>
-                <p className="mt-2 text-sm text-slate-500">
-                  Não tens permissões para aceder à administração da LEIA.
-                </p>
-              </main>
-            ))}
-        </div>
-      </div>
+        </>}
+      </main>
     </div>
-  )
+  </div>
 }

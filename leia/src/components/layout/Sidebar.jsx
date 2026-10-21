@@ -1,269 +1,62 @@
-
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
-  LayoutDashboard,
-  FileSearch,
-  Files,
-  ChartNoAxesCombined,
-  Settings,
-  ShieldCheck,
-  LogOut,
-  LoaderCircle,
-  UserRound,
-  ChevronDown,
-  X,
+  LayoutDashboard, FileSearch, Files, ChartNoAxesCombined, Settings,
+  ShieldCheck, LogOut, LoaderCircle, UserRound, ChevronDown, X,
 } from 'lucide-react'
+import { supabase } from '../../lib/supabase'
 
-const navigation = [
-  {
-    title: 'PRINCIPAL',
-    items: [
-      { label: 'Dashboard', icon: LayoutDashboard },
-      { label: 'Analisar documento', icon: FileSearch },
-      { label: 'Processos', icon: Files },
-    ],
-  },
-  {
-    title: 'GESTÃO',
-    items: [
-      { label: 'Relatórios', icon: ChartNoAxesCombined },
-      { label: 'Configurações', icon: Settings },
-    ],
-  },
+const navegacaoEmpresa = [
+  { secao: 'PRINCIPAL', itens: [
+    { nome: 'Dashboard', icon: LayoutDashboard },
+    { nome: 'Analisar documento', icon: FileSearch },
+    { nome: 'Processos', icon: Files },
+  ]},
+  { secao: 'GESTÃO', itens: [
+    { nome: 'Relatórios', icon: ChartNoAxesCombined },
+    { nome: 'Configurações', icon: Settings },
+  ]},
 ]
 
-export default function Sidebar({
-  paginaAtual,
-  setPaginaAtual,
-  onLogout,
-  aTerminarSessao,
-  user,
-  eGestorLEIA,
-}) {
-  const [mostrarConta, setMostrarConta] = useState(false)
-  const contaRef = useRef(null)
+export default function Sidebar({ paginaAtual, setPaginaAtual, user, eGestorLEIA = false }) {
+  const [menuPerfilAberto, setMenuPerfilAberto] = useState(false)
+  const [aTerminarSessao, setATerminarSessao] = useState(false)
+  const [erroSessao, setErroSessao] = useState('')
+  const [menuMovelAberto, setMenuMovelAberto] = useState(false)
 
-  const navigationVisivel = [...navigation]
+  const nome = user?.user_metadata?.nome || user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Utilizador'
+  const secoes = eGestorLEIA
+    ? [{ secao: 'ADMINISTRAÇÃO', itens: [{ nome: 'Administração LEIA', icon: ShieldCheck }] }]
+    : navegacaoEmpresa
 
-  if (eGestorLEIA) {
-    navigationVisivel.push({
-      title: 'ADMINISTRAÇÃO',
-      items: [
-        { label: 'Administração LEIA', icon: ShieldCheck },
-      ],
-    })
+  async function terminarSessao() {
+    setATerminarSessao(true)
+    setErroSessao('')
+    const { error } = await supabase.auth.signOut()
+    if (error) {
+      setErroSessao('Não foi possível terminar a sessão. Tenta novamente.')
+      setATerminarSessao(false)
+      return
+    }
+    setATerminarSessao(false)
   }
-
-  useEffect(() => {
-    function fecharAoClicarFora(event) {
-      if (!contaRef.current?.contains(event.target)) {
-        setMostrarConta(false)
-      }
-    }
-
-    function fecharComEscape(event) {
-      if (event.key === 'Escape') {
-        setMostrarConta(false)
-      }
-    }
-
-    document.addEventListener('mousedown', fecharAoClicarFora)
-    document.addEventListener('keydown', fecharComEscape)
-
-    return () => {
-      document.removeEventListener('mousedown', fecharAoClicarFora)
-      document.removeEventListener('keydown', fecharComEscape)
-    }
-  }, [])
-
-  function navegarPara(pagina) {
-    setPaginaAtual(pagina)
-    setMostrarConta(false)
-  }
-
-  const nomeUtilizador =
-    user?.user_metadata?.full_name ||
-    user?.user_metadata?.name ||
-    user?.email?.split('@')[0] ||
-    'Utilizador LEIA'
-
-  const iniciais = nomeUtilizador
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((parte) => parte[0])
-    .join('')
-    .toUpperCase()
 
   return (
-    <aside className="flex min-h-screen w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
-      {/* Identidade da aplicação */}
-      <div className="flex h-20 items-center gap-3 border-b border-slate-100 px-6">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-lg shadow-blue-600/20">
-          <ShieldCheck size={23} />
+    <>
+      <button type="button" onClick={() => setMenuMovelAberto(true)} className="fixed left-4 top-5 z-40 rounded-lg border border-slate-200 bg-white p-2 text-slate-700 shadow-sm lg:hidden" aria-label="Abrir menu"><Files size={20} /></button>
+      {menuMovelAberto && <button type="button" aria-label="Fechar menu" onClick={() => setMenuMovelAberto(false)} className="fixed inset-0 z-40 bg-slate-950/40 lg:hidden" />}
+      <aside className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ${menuMovelAberto ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
+        <div className="flex h-20 items-center justify-between border-b border-slate-100 px-6">
+          <div className="flex items-center gap-3"><div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white"><ShieldCheck size={22} /></div><div><p className="text-lg font-bold tracking-tight text-slate-900">LEIA</p><p className="text-[11px] text-slate-500">{eGestorLEIA ? 'Gestão da plataforma' : 'Intelligent Analysis'}</p></div></div>
+          <button type="button" onClick={() => setMenuMovelAberto(false)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 lg:hidden" aria-label="Fechar menu"><X size={18} /></button>
         </div>
-
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            LEIA<span className="text-blue-600">.</span>
-          </h1>
-          <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-slate-400">
-            Inteligência documental
-          </p>
+        <div className="px-5 pt-6"><p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">{eGestorLEIA ? 'Área interna' : 'Espaço de trabalho'}</p><div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-3"><div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-100 text-blue-700">{eGestorLEIA ? <ShieldCheck size={18} /> : <UserRound size={18} />}</div><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{eGestorLEIA ? 'Gestor LEIA' : 'Conta da LEIA'}</p><p className="truncate text-xs text-slate-500">{eGestorLEIA ? 'Administração global' : nome}</p></div></div></div></div>
+        <nav className="flex-1 space-y-7 overflow-y-auto px-5 py-7">
+          {secoes.map((secao) => <div key={secao.secao}><p className="mb-3 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">{secao.secao}</p><div className="space-y-1">{secao.itens.map(({ nome: itemNome, icon: Icon }) => { const ativo = paginaAtual === itemNome; return <button key={itemNome} type="button" onClick={() => { setPaginaAtual(itemNome); setMenuMovelAberto(false) }} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition-colors ${ativo ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}><Icon size={19} className={ativo ? 'text-blue-600' : 'text-slate-400'} /><span>{itemNome}</span>{ativo && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-blue-600" />}</button> })}</div></div>)}
+        </nav>
+        <div className="border-t border-slate-100 p-5"><button type="button" onClick={() => setMenuPerfilAberto(!menuPerfilAberto)} className="flex w-full items-center gap-3 rounded-xl p-2 text-left hover:bg-slate-50"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-sm font-bold text-slate-700">{eGestorLEIA ? 'GL' : 'JL'}</div><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-slate-800">{nome}</p><p className="truncate text-xs text-slate-500">{user?.email || 'Sessão autenticada'}</p></div><ChevronDown size={16} className={`text-slate-400 transition-transform ${menuPerfilAberto ? 'rotate-180' : ''}`} /></button>
+          {menuPerfilAberto && <div className="mt-2 rounded-xl border border-slate-100 bg-white p-2 shadow-sm"><button type="button" disabled={aTerminarSessao} onClick={terminarSessao} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-red-600 hover:bg-red-50 disabled:opacity-60"><LogOut size={16} />{aTerminarSessao ? 'A terminar sessão...' : 'Terminar sessão'}</button>{erroSessao && <p role="alert" className="px-3 py-2 text-xs text-red-600">{erroSessao}</p>}</div>}
         </div>
-      </div>
-
-      {/* Navegação */}
-      <nav className="flex-1 space-y-8 px-4 py-7">
-        {navigationVisivel.map((group) => (
-          <div key={group.title}>
-            <p className="mb-3 px-3 text-[10px] font-bold tracking-[0.16em] text-slate-400">
-              {group.title}
-            </p>
-
-            <div className="space-y-1">
-              {group.items.map(({ label, icon: Icon }) => {
-                const active = paginaAtual === label
-
-                return (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={() => navegarPara(label)}
-                    aria-current={active ? 'page' : undefined}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition-colors ${
-                      active
-                        ? 'bg-blue-50 text-blue-700'
-                        : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon size={19} strokeWidth={1.8} />
-                    <span>{label}</span>
-
-                    {active && (
-                      <span className="ml-auto h-2 w-2 rounded-full bg-blue-600" />
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-      </nav>
-
-      {/* Conta do utilizador */}
-      <div className="space-y-3 border-t border-slate-100 p-4">
-        <div className="relative" ref={contaRef}>
-          <button
-            type="button"
-            onClick={() => setMostrarConta(!mostrarConta)}
-            aria-expanded={mostrarConta}
-            aria-label="Abrir opções da conta"
-            className={`flex w-full items-center gap-3 rounded-xl p-3 text-left transition-colors ${
-              mostrarConta
-                ? 'bg-blue-50'
-                : 'bg-slate-50 hover:bg-slate-100'
-            }`}
-          >
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
-              {iniciais || 'U'}
-            </div>
-
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold text-slate-800">
-                {nomeUtilizador}
-              </p>
-              <p className="truncate text-xs text-slate-400">
-                {eGestorLEIA ? 'Gestor LEIA' : 'Conta da LEIA'}
-              </p>
-            </div>
-
-            <ChevronDown
-              size={16}
-              className={`shrink-0 text-slate-400 transition-transform ${
-                mostrarConta ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          {mostrarConta && (
-            <div className="absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
-              <div className="border-b border-slate-100 px-3 py-3">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                  Conta e sessão
-                </p>
-                <p className="mt-1 break-all text-sm font-medium text-slate-800">
-                  {user?.email || 'Utilizador autenticado'}
-                </p>
-                <p className="mt-1 text-xs leading-5 text-slate-500">
-                  {eGestorLEIA
-                    ? 'Conta com permissões de gestão da LEIA.'
-                    : 'Conta autenticada na LEIA.'}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => navegarPara('Dashboard')}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
-              >
-                <UserRound size={17} className="text-slate-400" />
-                Visão geral
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navegarPara('Configurações')}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
-              >
-                <Settings size={17} className="text-slate-400" />
-                Configurações
-              </button>
-
-              {eGestorLEIA && (
-                <button
-                  type="button"
-                  onClick={() => navegarPara('Administração LEIA')}
-                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-blue-700 hover:bg-blue-50"
-                >
-                  <ShieldCheck size={17} />
-                  Administração LEIA
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setMostrarConta(false)}
-                aria-label="Fechar menu da conta"
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-500 hover:bg-slate-50"
-              >
-                <X size={17} />
-                Fechar menu
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Terminar sessão */}
-        <button
-          type="button"
-          onClick={onLogout}
-          disabled={aTerminarSessao}
-          className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {aTerminarSessao ? (
-            <LoaderCircle size={19} className="animate-spin" />
-          ) : (
-            <LogOut size={19} strokeWidth={1.8} />
-          )}
-
-          <span>
-            {aTerminarSessao
-              ? 'A terminar sessão...'
-              : 'Terminar sessão'}
-          </span>
-        </button>
-      </div>
-    </aside>
+      </aside>
+    </>
   )
 }

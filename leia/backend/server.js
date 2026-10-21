@@ -581,6 +581,22 @@ ${texto}`,
             .trim()
 
           const evidencia = String(campo.evidencia ?? '').trim()
+          const evidenciaNormalizada = evidencia
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim()
+
+          const valorNormalizadoParaEvidencia = valor
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim()
+
+          const evidenciaContemValor =
+            Boolean(valorNormalizadoParaEvidencia) &&
+            evidenciaNormalizada.includes(valorNormalizadoParaEvidencia)
+
           const motivoIA = String(campo.motivo_revisao ?? '').trim()
           const motivos = []
 
@@ -605,8 +621,16 @@ ${texto}`,
             motivos.push('A informação não foi identificada de forma utilizável')
           }
 
+          if (!evidencia) {
+            motivos.push('Não existe evidência textual para sustentar o valor extraído')
+          } else if (!valorNaoIdentificado && !evidenciaContemValor) {
+            motivos.push('A evidência textual não contém diretamente o valor extraído; é necessária confirmação humana')
+          }
+
           if (confiancaBaixa) {
-            motivos.push('Confiança baixa na extração')
+            if (nivelRevisao !== 'baixa') {
+              motivos.push('Confiança baixa na extração')
+            }
           } else if (confiancaMedia) {
             if (nivelRevisao === 'alta') {
               motivos.push('Nível de revisão alta: confirmar campo de confiança média')
@@ -622,7 +646,20 @@ ${texto}`,
           }
 
           if (motivoIA) {
-            motivos.push(`Motivo indicado pela IA: ${motivoIA}`)
+            const motivoImportante =
+              /inconsist|contradi|diverg|ileg[ií]vel|fraude|adulter|suspeit|ausente|falta|inv[aá]lid/i.test(motivoIA)
+
+            if (nivelRevisao !== 'baixa' || motivoImportante) {
+              motivos.push(`Motivo indicado pela IA: ${motivoIA}`)
+            }
+          }
+
+          if (
+            nivelRevisao === 'baixa' &&
+            !valorNaoIdentificado &&
+            (!evidencia || !evidenciaContemValor)
+          ) {
+            motivos.push('Evidência insuficiente para confirmar automaticamente o valor extraído')
           }
 
           const motivosUnicos = [...new Set(motivos)]
