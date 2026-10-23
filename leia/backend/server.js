@@ -263,7 +263,7 @@ app.get(
       const { data, error } = await supabase
         .from('documentos')
         .select(
-          'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em',
+          'id, nome_arquivo, tipo_mime, tamanho_bytes, estado, criado_em, resultado_analise',
         )
         .eq('organizacao_id', req.organizacaoId)
         .order('criado_em', { ascending: false })
@@ -277,10 +277,44 @@ app.get(
         })
       }
 
+      const { data: revisoes, error: erroRevisoes } = await supabase
+        .from('revisoes_documentos')
+        .select('documento_id, campo_indice, decisao')
+        .eq('organizacao_id', req.organizacaoId)
+
+      if (erroRevisoes) {
+        console.error('Erro ao consultar decisões de revisão:', erroRevisoes.message)
+        return res.status(500).json({
+          sucesso: false,
+          mensagem: 'Não foi possível calcular o estado de revisão dos documentos.',
+        })
+      }
+
+      const documentosComEstado = (data || []).map(documento => {
+        const campos = Array.isArray(documento.resultado_analise?.campos) ? documento.resultado_analise.campos : []
+        const revisoesDocumento = (revisoes || []).filter(item => item.documento_id === documento.id)
+        const indicesRevistos = new Set(revisoesDocumento.map(item => item.campo_indice))
+        const camposRevisao = campos.filter(campo => campo?.requer_revisao === true)
+        const camposPendentes = camposRevisao.filter((campo, indiceOriginal) => {
+          const indice = campos.indexOf(campo)
+          return !indicesRevistos.has(indice >= 0 ? indice : indiceOriginal)
+        }).length
+        const decisoesHumanas = revisoesDocumento.length
+        const divergenciasRegistadas = revisoesDocumento.filter(item => ['corrigido', 'rejeitado'].includes(item.decisao)).length
+        const estadoValidacao = camposPendentes > 0
+          ? 'pendente_revisao'
+          : decisoesHumanas > 0
+            ? 'revisao_concluida'
+            : 'sem_revisao_necessaria'
+        const { resultado_analise, ...publico } = documento
+        return { ...publico, estado_validacao: estadoValidacao, campos_pendentes: camposPendentes,
+          decisoes_humanas: decisoesHumanas, divergencias_registadas: divergenciasRegistadas }
+      })
+
       return res.json({
         sucesso: true,
-        total: data.length,
-        documentos: data,
+        total: documentosComEstado.length,
+        documentos: documentosComEstado,
       })
     } catch (error) {
       console.error('Erro ao listar documentos:', error.message)
@@ -804,6 +838,206 @@ ${texto}`,
     })
   },
 )
+
+// --------------------------------------------------
+// CONSTRUIR RESULTADO VALIDADO (SEM ALTERAR A ANÁLISE ORIGINAL)
+// --------------------------------------------------
+function construirResultadoValidado(documento, revisoes) {
+  const analiseOriginal = documento?.resultado_analise && typeof documento.resultado_analise === 'object'
+    ? documento.resultado_analise
+    : {}
+  const camposOriginais = Array.isArray(analiseOriginal.campos) ? analiseOriginal.campos : []
+  const revisoesPorIndice = new Map((revisoes || []).map(revisao => [revisao.campo_indice, revisao]))
+
+  const campos = camposOriginais.map((campo, indice) => {
+    const revisao = revisoesPorIndice.get(indice)
+    const valorOriginal = String(campo?.valor ?? '')
+    if (revisao) {
+      // A decisão humana actualiza apenas esta cópia consolidada.
+      // O JSON original da IA em documentos.resultado_analise permanece intacto.
+      return {
+        ...campo,
+        valor_original: valorOriginal,
+        valor_validado: revisao.decisao === 'rejeitado' ? null : revisao.valor_final,
+        requer_revisao: false,
+        estado_verificacao: 'revisto_por_humano',
+        decisao_humana: revisao.decisao,
+        motivo_revisao_humana: revisao.motivo || null,
+        revisto_por: revisao.revisor_id,
+        revisto_em: revisao.criado_em,
+        estado_validacao: revisao.decisao,
+      }
+    }
+    return {
+      ...campo,
+      valor_original: valorOriginal,
+      valor_validado: campo?.requer_revisao === true ? null : valorOriginal,
+      decisao_humana: null,
+      motivo_revisao_humana: null,
+      revisto_por: null,
+      revisto_em: null,
+      estado_validacao: campo?.requer_revisao === true ? 'pendente_revisao' : 'sem_revisao_necessaria',
+    }
+  })
+
+  const camposPendentes = campos.filter(campo => campo.estado_validacao === 'pendente_revisao').length
+  const decisoesHumanas = campos.filter(campo => ['confirmado', 'corrigido', 'rejeitado'].includes(campo.estado_validacao)).length
+  const divergencias = campos.filter(campo => ['corrigido', 'rejeitado'].includes(campo.estado_validacao)).length
+  const estado = camposPendentes > 0
+    ? 'pendente_revisao'
+    : decisoesHumanas > 0
+      ? 'revisao_concluida'
+      : 'sem_revisao_necessaria'
+
+  return {
+    documento_id: documento.id,
+    nome_arquivo: documento.nome_arquivo,
+    criado_em: documento.criado_em,
+    tipo_documento: analiseOriginal.tipo_documento || 'Não identificado',
+    resumo: analiseOriginal.resumo || '',
+    estado,
+    campos_pendentes: camposPendentes,
+    decisoes_humanas: decisoesHumanas,
+    divergencias_registadas: divergencias,
+    autenticidade: analiseOriginal.verificacao_autenticidade || {
+      estado: 'nao_verificada',
+      motivo: 'A análise textual não comprova, por si só, a autenticidade do documento.',
+    },
+    alertas: Array.isArray(analiseOriginal.alertas) ? analiseOriginal.alertas : [],
+    problemas_ocr: Array.isArray(analiseOriginal.problemas_ocr) ? analiseOriginal.problemas_ocr : [],
+    campos,
+    gerado_em: new Date().toISOString(),
+  }
+}
+
+// --------------------------------------------------
+// FILA DE REVISÃO HUMANA E HISTÓRICO
+// --------------------------------------------------
+app.get('/api/revisao/documentos/fila', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
+  try {
+    const { data: documentos, error: erroDocumentos } = await supabase
+      .from('documentos')
+      .select('id, organizacao_id, nome_arquivo, tipo_mime, estado, criado_em, resultado_analise')
+      .eq('organizacao_id', req.organizacaoId)
+      .order('criado_em', { ascending: false })
+    if (erroDocumentos) throw erroDocumentos
+
+    const { data: revisoes, error: erroRevisoes } = await supabase
+      .from('revisoes_documentos')
+      .select('id, documento_id, campo_indice, campo_nome, valor_original, valor_final, decisao, motivo, revisor_id, criado_em')
+      .eq('organizacao_id', req.organizacaoId)
+      .order('criado_em', { ascending: false })
+    if (erroRevisoes) throw erroRevisoes
+
+    const resultado = (documentos || []).map(documento => {
+      const campos = Array.isArray(documento.resultado_analise?.campos) ? documento.resultado_analise.campos : []
+      const historico = (revisoes || []).filter(item => item.documento_id === documento.id)
+      const camposParaRevisao = []
+      campos.forEach((campo, indice) => {
+        if (!campo || typeof campo !== 'object' || campo.requer_revisao !== true) return
+        if (historico.some(item => item.campo_indice === indice)) return
+        camposParaRevisao.push({
+          indice, nome: String(campo.nome || `Campo ${indice + 1}`),
+          valor: String(campo.valor ?? ''), confianca: String(campo.confianca || ''),
+          evidencia: String(campo.evidencia || ''), pagina_origem: campo.pagina_origem ?? null,
+          motivos: Array.isArray(campo.motivos_revisao) ? campo.motivos_revisao : (campo.motivo_revisao ? [String(campo.motivo_revisao)] : []),
+        })
+      })
+      const resultadoValidado = construirResultadoValidado(documento, historico)
+      return { id: documento.id, nome_arquivo: documento.nome_arquivo, tipo_mime: documento.tipo_mime,
+        estado: documento.estado, criado_em: documento.criado_em,
+        resumo: documento.resultado_analise?.resumo || '',
+        tipo_documento: documento.resultado_analise?.tipo_documento || 'Não identificado',
+        estado_validacao: resultadoValidado.estado,
+        campos_para_revisao: camposParaRevisao, historico_revisao: historico,
+        resultado_validado: resultadoValidado }
+    })
+    return res.json({ sucesso: true, total_documentos: resultado.length,
+      total_campos_pendentes: resultado.reduce((n, doc) => n + doc.campos_para_revisao.length, 0), documentos: resultado })
+  } catch (error) {
+    console.error('Erro na fila de revisão:', error.message)
+    return res.status(500).json({ sucesso: false, mensagem: 'Não foi possível carregar a fila de revisão. Confirma se a migração SQL foi executada.' })
+  }
+})
+
+app.get('/api/documentos/:id/resultado-validado', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
+  try {
+    const { id } = req.params
+    const { data: documento, error: erroDocumento } = await supabase
+      .from('documentos')
+      .select('id, organizacao_id, nome_arquivo, criado_em, resultado_analise')
+      .eq('id', id)
+      .eq('organizacao_id', req.organizacaoId)
+      .maybeSingle()
+    if (erroDocumento) throw erroDocumento
+    if (!documento) return res.status(404).json({ sucesso: false, mensagem: 'Documento não encontrado nesta organização.' })
+
+    const { data: revisoes, error: erroRevisoes } = await supabase
+      .from('revisoes_documentos')
+      .select('id, documento_id, campo_indice, campo_nome, valor_original, valor_final, decisao, motivo, revisor_id, criado_em')
+      .eq('documento_id', id)
+      .eq('organizacao_id', req.organizacaoId)
+      .order('criado_em', { ascending: false })
+    if (erroRevisoes) throw erroRevisoes
+
+    return res.json({ sucesso: true, resultado_validado: construirResultadoValidado(documento, revisoes || []) })
+  } catch (error) {
+    console.error('Erro ao construir resultado validado:', error.message)
+    return res.status(500).json({ sucesso: false, mensagem: 'Não foi possível construir o resultado validado.' })
+  }
+})
+
+app.post('/api/documentos/:id/revisoes', exigirAutenticacao, exigirMembroOrganizacao, async (req, res) => {
+  try {
+    const { id } = req.params
+    const { campoIndice, decisao, valorCorrigido, motivo } = req.body || {}
+    const uuidValido = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    if (!uuidValido.test(id)) return res.status(400).json({ sucesso: false, mensagem: 'Identificador do documento inválido.' })
+    if (!Number.isInteger(campoIndice) || campoIndice < 0) return res.status(400).json({ sucesso: false, mensagem: 'Índice do campo inválido.' })
+    if (!['confirmado', 'corrigido', 'rejeitado'].includes(decisao)) return res.status(400).json({ sucesso: false, mensagem: 'Decisão inválida.' })
+    if (decisao === 'corrigido' && (typeof valorCorrigido !== 'string' || !valorCorrigido.trim())) return res.status(400).json({ sucesso: false, mensagem: 'Indica o valor corrigido.' })
+    if (typeof motivo === 'string' && motivo.length > 2000) return res.status(400).json({ sucesso: false, mensagem: 'O motivo não pode exceder 2000 caracteres.' })
+
+    const { data: documento, error: erroDocumento } = await supabase.from('documentos')
+      .select('id, resultado_analise').eq('id', id).eq('organizacao_id', req.organizacaoId).maybeSingle()
+    if (erroDocumento) throw erroDocumento
+    if (!documento) return res.status(404).json({ sucesso: false, mensagem: 'Documento não encontrado nesta organização.' })
+    const campos = Array.isArray(documento.resultado_analise?.campos) ? documento.resultado_analise.campos : []
+    const campo = campos[campoIndice]
+    if (!campo || typeof campo !== 'object') return res.status(404).json({ sucesso: false, mensagem: 'Campo não encontrado.' })
+    if (campo.requer_revisao !== true) return res.status(409).json({ sucesso: false, mensagem: 'Este campo não está pendente de revisão.' })
+
+    const { data: existente, error: erroExistente } = await supabase.from('revisoes_documentos')
+      .select('id').eq('documento_id', id).eq('campo_indice', campoIndice).limit(1)
+    if (erroExistente) throw erroExistente
+    if (existente?.length) return res.status(409).json({ sucesso: false, mensagem: 'Este campo já tem uma decisão registada.' })
+
+    const valorOriginal = String(campo.valor ?? '')
+    const valorFinal = decisao === 'confirmado' ? valorOriginal : decisao === 'corrigido' ? valorCorrigido.trim().slice(0, 2000) : null
+    const { data: revisao, error: erroInsercao } = await supabase.from('revisoes_documentos').insert({
+      documento_id: id, organizacao_id: req.organizacaoId, revisor_id: req.user.id,
+      campo_indice: campoIndice, campo_nome: String(campo.nome || `Campo ${campoIndice + 1}`).slice(0, 255),
+      valor_original: valorOriginal.slice(0, 2000), valor_final: valorFinal, decisao,
+      motivo: typeof motivo === 'string' ? motivo.trim().slice(0, 2000) || null : null,
+    }).select('id, documento_id, campo_indice, campo_nome, valor_original, valor_final, decisao, motivo, revisor_id, criado_em').single()
+    if (erroInsercao) throw erroInsercao
+    return res.status(201).json({ sucesso: true, mensagem: 'Decisão registada no histórico.', revisao })
+    } catch (error) {
+    console.error('Erro ao registar revisão:', error.message)
+
+    if (error.code === '23505') {
+      return res.status(409).json({
+        sucesso: false,
+        mensagem: 'Este campo já tem uma decisão registada.'
+      })
+    }
+
+    return res.status(500).json({
+      sucesso: false,
+      mensagem: 'Não foi possível registar a decisão.'
+    })
+  }
+})
 
 // --------------------------------------------------
 // PEDIDOS DE ACESSO
