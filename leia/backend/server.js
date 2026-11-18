@@ -231,6 +231,44 @@ const upload = multer({
   },
 })
 
+function validarAssinaturaFicheiro(ficheiro) {
+  if (!ficheiro?.buffer || ficheiro.buffer.length < 8) {
+    return false
+  }
+
+  const buffer = ficheiro.buffer
+
+  if (ficheiro.mimetype === 'application/pdf') {
+    // O cabeçalho PDF deve aparecer nos primeiros 1024 bytes.
+    const cabecalho = buffer.subarray(0, 1024).toString('latin1')
+    return cabecalho.includes('%PDF-')
+  }
+
+  if (ficheiro.mimetype === 'image/jpeg') {
+    return (
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    )
+  }
+
+  if (ficheiro.mimetype === 'image/png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    )
+  }
+
+  return false
+}
+
+
 // --------------------------------------------------
 // ESTADO DO SERVIDOR
 // --------------------------------------------------
@@ -407,12 +445,13 @@ app.post(
         const nomeRecebido = req.body?.nomeArquivo
         const ficheiro = req.file
 
-        if (!ficheiro) {
-          return res.status(400).json({
-            sucesso: false,
-            mensagem: 'Envia o ficheiro original para concluir a análise.',
-          })
-        }
+if (!validarAssinaturaFicheiro(ficheiro)) {
+  return res.status(400).json({
+    sucesso: false,
+    mensagem:
+      'O conteúdo do ficheiro não corresponde a um PDF, JPG ou PNG válido.',
+  })
+}
 
         if (typeof texto !== 'string' || !texto.trim()) {
           return res.status(400).json({
